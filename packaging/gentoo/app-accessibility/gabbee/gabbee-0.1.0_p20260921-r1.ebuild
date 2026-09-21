@@ -21,7 +21,7 @@ EGIT_REPO_URI="file:///home/cabewse/git/gabbee.git
 	file:///home/cabewse/work_space/gabbee"
 # AGENT-NOTE: an immutable pin, not a branch — a package built twice must be
 # the same package. Bump it together with the version.
-EGIT_COMMIT="f2eefbea5f9c27595b210b59c71e5141b0b8a2d2"
+EGIT_COMMIT="e4c1a306371a01c6040014e7060d1abeb0e8afc8"
 
 LICENSE="GPL-3+"
 SLOT="0"
@@ -83,6 +83,12 @@ src_install() {
 		insinto /usr/share/ibus/component
 		doins share/ibus/component/gabbee.xml
 	fi
+
+	# The portal resolves this process's app id ("gabbee-bar", set by
+	# main_bar) against installed desktop entries. Without the entry it
+	# refuses registration outright, and the GlobalShortcuts session that
+	# carries push-to-talk has no identity to bind its shortcuts to.
+	domenu share/applications/gabbee-bar.desktop
 
 	if use qindaqt; then
 		# D-Bus activation for QindaQt's voice contract. The panel applet asks
