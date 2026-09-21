@@ -100,13 +100,25 @@ class FirstRunWizard(QWizard):
             value
             for value in (
                 os.environ.get("XDG_CURRENT_DESKTOP", ""),
+                os.environ.get("XDG_SESSION_DESKTOP", ""),
                 os.environ.get("DESKTOP_SESSION", ""),
             )
             if value
         )
+        # AGENT-GUARD: report the capability, never the desktop's name. KWin
+        # runs under names other than "kde"/"plasma" -- QindaQt is one, and it
+        # serves the whole org.kde.KWin scripting API -- and gating the report
+        # on the name told those sessions that window switching was
+        # unavailable while build_delivery_router() was using it perfectly
+        # well. The name is only used to phrase the failure.
         kwin_ready = bool(shutil.which("qdbus6") and KWinWindowBackend().active_window())
-        if "kde" in desktop.casefold() or "plasma" in desktop.casefold():
-            window_status = "Ready" if kwin_ready else "KWin window API unavailable"
+        kwin_named = any(
+            marker in desktop.casefold() for marker in ("kde", "plasma", "kwin", "qindaqt")
+        )
+        if kwin_ready:
+            window_status = "Ready"
+        elif kwin_named:
+            window_status = "KWin window API unavailable"
         else:
             window_status = "IBus/AT-SPI mode (compositor window switching unavailable)"
         layout.addRow("Desktop integration:", QLabel(window_status))

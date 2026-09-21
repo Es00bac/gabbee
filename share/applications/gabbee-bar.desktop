@@ -1,0 +1,17 @@
+[Desktop Entry]
+Type=Application
+Name=Gabbee Voice Input
+GenericName=Push-to-talk dictation
+Comment=Hold a key to dictate into any window
+# The basename must stay gabbee-bar: main_bar.py calls
+# app.setDesktopFileName("gabbee-bar"), and xdg-desktop-portal resolves that
+# app id against installed desktop entries. Without this file the portal
+# refuses the registration with "App info not found for 'gabbee-bar'", and
+# the GlobalShortcuts session that carries push-to-talk has no identity to
+# bind its shortcuts to.
+Exec=/usr/bin/gabbee-bar
+Icon=gabbee
+Terminal=false
+Categories=Utility;Accessibility;
+Keywords=dictation;speech;voice;transcribe;
+StartupNotify=false

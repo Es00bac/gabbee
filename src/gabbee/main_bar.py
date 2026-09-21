@@ -3,6 +3,7 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
+from PyQt6.QtCore import QTimer
 from PyQt6.QtGui import QIcon
 from PyQt6.QtWidgets import QApplication, QDialog
 
@@ -41,11 +42,6 @@ def main(argv: list[str] | None = None) -> int:
     icon_path = Path(__file__).parent.parent.parent / "gabbee.png"
     app_icon = QIcon(str(icon_path))
     app.setWindowIcon(app_icon)
-
-    if not config.paths.setup_marker.exists():
-        wizard = FirstRunWizard(config)
-        if wizard.exec() != QDialog.DialogCode.Accepted:
-            return 0
 
     try:
         controller = GabbeeController(config, sounds=FeedbackSounds())
@@ -120,6 +116,23 @@ def main(argv: list[str] | None = None) -> int:
     tray.command_studio_action.triggered.connect(show_command_studio)
     window.settings_requested.connect(show_config)
     tray.show()
+
+    # AGENT-GUARD: first-run setup runs only after the bus names are held.
+    # gabbee-bar is D-Bus activated by QindaQt's voice applet, and an
+    # activation that blocks on a modal wizard never registers
+    # org.qindaqt.Voice1: the bus gives up after its start timeout and the
+    # applet reports a provider that is, from its side, simply absent. The
+    # wizard is worth showing, so it is deferred rather than dropped, and its
+    # results are applied the same way the settings dialog applies them.
+    if not config.paths.setup_marker.exists():
+        def run_first_run_setup() -> None:
+            wizard = FirstRunWizard(config)
+            if wizard.exec() == QDialog.DialogCode.Accepted:
+                controller.reload_transcriber()
+                window.apply_shortcuts(
+                    config.toggle_shortcut, config.command_shortcut)
+
+        QTimer.singleShot(0, run_first_run_setup)
 
     window.show()
     return app.exec()
