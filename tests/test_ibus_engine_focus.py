@@ -42,3 +42,32 @@ class IBusEngineFocusTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class EngineVtableSignatureTests(unittest.TestCase):
+    """Pin gabbee's focus overrides against IBus's own vtable.
+
+    A mismatch does not fail loudly: GObject raises inside the callback, the
+    override never runs, and the engine silently keeps stale focus state.
+    """
+
+    def test_focus_overrides_match_ibus(self) -> None:
+        import inspect
+
+        import gi
+
+        gi.require_version("IBus", "1.0")
+        from gi.repository import IBus
+
+        from gabbee.ibus_engine import GabbeeEngine
+
+        for name in ("do_focus_in", "do_focus_out", "do_focus_in_id", "do_focus_out_id"):
+            base = getattr(IBus.Engine, name, None)
+            if base is None:
+                continue
+            ours = getattr(GabbeeEngine, name)
+            self.assertEqual(
+                list(inspect.signature(ours).parameters),
+                list(inspect.signature(base).parameters),
+                f"{name} does not match IBus.Engine.{name}",
+            )

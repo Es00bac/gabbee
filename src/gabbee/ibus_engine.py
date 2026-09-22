@@ -126,7 +126,12 @@ class GabbeeEngine(IBus.Engine):
     def do_focus_out(self) -> None:
         self.registry.clear(self)
 
-    def do_focus_out_id(self, object_path: str, client: str) -> None:
+    # AGENT-GUARD: focus_out_id carries only the object path. focus_in_id is
+    # the one that also carries the client, and matching its shape here made
+    # every focus-out raise TypeError before registry.clear() ran -- so the
+    # registry stayed pinned to a context that had already lost focus and the
+    # next commit was reported as delivered while going to a dead window.
+    def do_focus_out_id(self, object_path: str) -> None:
         self.registry.clear(self)
 
     def do_process_key_event(self, keyval: int, keycode: int, state: int) -> bool:
