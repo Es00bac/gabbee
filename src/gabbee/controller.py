@@ -3,6 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 import inspect
 import os
+import sys
 import threading
 import time
 from typing import Callable, Protocol
@@ -89,6 +90,28 @@ def build_transcriber(config: AppConfig):
     raise RuntimeError(f"Unsupported STT provider: {config.stt_provider}")
 
 
+# The provider answered, and the answer was that nobody spoke. A local model
+# given the same silence would only invent words for it.
+_NO_SPEECH_CATEGORIES = frozenset({"empty_transcript", "insufficient_audio_activity"})
+
+
+def _is_no_speech(exc: BaseException) -> bool:
+    if getattr(exc, "category", "") in _NO_SPEECH_CATEGORIES:
+        return True
+    return "empty transcript" in str(exc).casefold()
+
+
+def build_fallback_transcriber(config: AppConfig):
+    """The offline provider tried when the configured one fails, or None."""
+
+    name = (getattr(config, "stt_fallback_provider", "") or "").strip().lower()
+    if name in {"", "none", "off"} or name == config.stt_provider:
+        return None
+    if name == "whisper_local":
+        return WhisperLocalSpeechToText(config)
+    raise RuntimeError(f"Unsupported fallback STT provider: {name}")
+
+
 def build_sink(config: AppConfig) -> TextSink:
     """Legacy sink composition retained for third-party callers.
 
@@ -172,12 +195,28 @@ class GabbeeController:
         target_overlay: NumberedTargetOverlay | None = None,
         diagnostics: DiagnosticsLog | None = None,
         sounds=None,
+        fallback_transcriber=None,
     ) -> None:
         self.config = config
         self.diagnostics = diagnostics or DiagnosticsLog(config.paths.diagnostics_log)
         self.sounds = sounds or NullFeedbackSounds()
         self.recorder = recorder or PipeWireRecorder(sample_rate=config.sample_rate)
         self.transcriber = transcriber or build_transcriber(config)
+        # AGENT-NOTE: a caller that injects its own transcriber owns the whole
+        # provider chain (tests, embedders), so the offline fallback is then
+        # only what it injects too. Otherwise it comes from settings, and it
+        # is loaded lazily: the model costs a second and a few hundred MB,
+        # which only a failed online provider should spend.
+        self._fallback_from_settings = transcriber is None and fallback_transcriber is None
+        if fallback_transcriber is not None:
+            self._fallback_factory = lambda: fallback_transcriber
+        elif self._fallback_from_settings:
+            self._fallback_factory = lambda: build_fallback_transcriber(self.config)
+        else:
+            self._fallback_factory = None
+        self._fallback_transcriber = None
+        self._fallback_failed = False
+        self._fallback_lock = threading.Lock()
         if sink is None:
             router = build_delivery_router(config)
             self.sink = router
@@ -260,7 +299,56 @@ class GabbeeController:
                 self.profile_manager.set_manual_override(manual_profile)
             self.processor = build_processor(self.config, self.advanced_config)
             self.command_dispatcher = CommandDispatcher(self.advanced_config, self.macro_runner)
+        if self._fallback_from_settings:
+            # The settings that chose the fallback may be what just changed.
+            with self._fallback_lock:
+                self._fallback_transcriber = None
+                self._fallback_failed = False
         self._notify()
+
+    def _offline_transcriber(self):
+        """The fallback provider, loaded once; None when there is none."""
+
+        factory = self._fallback_factory
+        if factory is None:
+            return None
+        with self._fallback_lock:
+            if self._fallback_transcriber is None and not self._fallback_failed:
+                started = time.monotonic()
+                try:
+                    self._fallback_transcriber = factory()
+                except Exception as exc:
+                    # No library or no model: the online failure stays the
+                    # error the user sees, and this one is not retried until
+                    # the settings change.
+                    self._fallback_failed = True
+                    print(f"Gabbee: offline fallback unavailable: {exc}", file=sys.stderr)
+                    self._diagnose(
+                        "offline_fallback_load",
+                        success=False,
+                        duration_ms=round((time.monotonic() - started) * 1000),
+                        failure_category=type(exc).__name__,
+                    )
+                else:
+                    if self._fallback_transcriber is not None:
+                        self._diagnose(
+                            "offline_fallback_load",
+                            success=True,
+                            duration_ms=round((time.monotonic() - started) * 1000),
+                            detail=str(getattr(self._fallback_transcriber, "model_name", "")),
+                        )
+            return self._fallback_transcriber
+
+    def prepare_offline_fallback(self) -> None:
+        """Load the fallback model in the background, while the user talks."""
+
+        if self._fallback_factory is None or self._fallback_transcriber is not None or self._fallback_failed:
+            return
+        threading.Thread(
+            target=self._offline_transcriber,
+            daemon=True,
+            name="gabbee-offline-load",
+        ).start()
 
     def add_listener(self, listener: Listener) -> None:
         self._listeners.append(listener)
@@ -474,6 +562,9 @@ class GabbeeController:
                 failure_category=getattr(exc, "category", type(exc).__name__),
                 detail="batch recovery armed",
             )
+            # Whatever broke the stream may break the batch request too; have
+            # the local model ready by the time the key is released.
+            self.prepare_offline_fallback()
         finally:
             self._notify()
 
@@ -820,6 +911,50 @@ class GabbeeController:
                     failure_category=getattr(exc, "category", type(exc).__name__),
                     detail="realtime; batch recovery",
                 )
+        try:
+            return self._transcribe_batch(job)
+        except Exception as exc:
+            if _is_no_speech(exc):
+                raise
+            fallback = self._offline_transcriber()
+            if fallback is None:
+                raise
+            return self._transcribe_offline(job, fallback, exc)
+
+    def _transcribe_offline(self, job: UtteranceJob, fallback, cause: Exception) -> TranscriptionResult:
+        """Last step of the chain: realtime, batch recovery, then this computer."""
+
+        self._diagnose(
+            "transcription",
+            success=False,
+            failure_category=getattr(cause, "category", type(cause).__name__),
+            detail="batch; offline fallback",
+        )
+        with self._lock:
+            self.provider_status = "online recognition failed; transcribing on this computer"
+        self._notify()
+        started = time.monotonic()
+        try:
+            result = fallback.transcribe(job.audio_path)
+        except Exception as exc:
+            self._diagnose(
+                "transcription",
+                success=False,
+                duration_ms=round((time.monotonic() - started) * 1000),
+                failure_category=type(exc).__name__,
+                detail="offline fallback",
+            )
+            # The online failure is the one worth reading first; keep both.
+            raise RuntimeError(f"{cause} (offline fallback: {exc})") from exc
+        self._diagnose(
+            "transcription",
+            success=True,
+            duration_ms=round((time.monotonic() - started) * 1000),
+            detail="offline fallback",
+        )
+        return result
+
+    def _transcribe_batch(self, job: UtteranceJob) -> TranscriptionResult:
         batch_started = time.monotonic()
         try:
             parameters = inspect.signature(self.transcriber.transcribe).parameters
@@ -1093,6 +1228,7 @@ class GabbeeController:
             failure_category=getattr(error, "category", type(error).__name__),
             detail="batch recovery armed",
         )
+        self.prepare_offline_fallback()
 
     def _on_macro_progress(self, completed: int, total: int, label: str) -> None:
         with self._lock:

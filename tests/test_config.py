@@ -169,6 +169,52 @@ class ConfigTests(unittest.TestCase):
             self.assertEqual(config.whisper_local_rocm_gfx_version, "10.3.0")
             self.assertEqual(config.whisper_local_fallback_device, "cpu")
 
+    def test_offline_dictation_defaults_and_overrides(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            paths = AppPaths(
+                config_dir=root / "config",
+                state_dir=root / "state",
+                cache_dir=root / "cache",
+                runtime_dir=root / "runtime",
+            )
+            env_file = root / ".env"
+            env_file.write_text("GABBEE_STT_PROVIDER=elevenlabs\n", encoding="utf-8")
+            with patch.dict(os.environ, {"GABBEE_ENV_FILE": str(env_file)}, clear=False):
+                defaults = load_config(paths)
+
+            self.assertEqual(defaults.stt_fallback_provider, "whisper_local")
+            self.assertEqual(defaults.whisper_local_model, "distil-small.en")
+            self.assertEqual(defaults.whisper_local_compute_type, "auto")
+            self.assertEqual(defaults.whisper_local_cpu_threads, 0)
+            self.assertEqual(defaults.whisper_local_beam_size, 5)
+            self.assertFalse(defaults.whisper_local_allow_download)
+
+            env_file.write_text(
+                "\n".join(
+                    [
+                        "GABBEE_STT_FALLBACK_PROVIDER=None",
+                        "GABBEE_WHISPER_LOCAL_CPU_THREADS=8",
+                        "GABBEE_WHISPER_LOCAL_BEAM_SIZE=1",
+                        "GABBEE_WHISPER_LOCAL_ALLOW_DOWNLOAD=yes",
+                    ]
+                ),
+                encoding="utf-8",
+            )
+            with patch.dict(os.environ, {"GABBEE_ENV_FILE": str(env_file)}, clear=False):
+                config = load_config(paths)
+            self.assertEqual(config.stt_fallback_provider, "none")
+            self.assertEqual(config.whisper_local_cpu_threads, 8)
+            self.assertEqual(config.whisper_local_beam_size, 1)
+            self.assertTrue(config.whisper_local_allow_download)
+
+            config.save({"GABBEE_STT_FALLBACK_PROVIDER": "whisper_local", "GABBEE_WHISPER_LOCAL_CPU_THREADS": "12"})
+            self.assertEqual(config.stt_fallback_provider, "whisper_local")
+            self.assertEqual(config.whisper_local_cpu_threads, 12)
+            saved = env_file.read_text(encoding="utf-8")
+            self.assertIn("GABBEE_STT_FALLBACK_PROVIDER=whisper_local", saved)
+            self.assertIn("GABBEE_WHISPER_LOCAL_CPU_THREADS=12", saved)
+
     def test_media_shortcut_defaults_reach_the_portal_spelling(self) -> None:
         # A media key sent to the portal in Qt's human spelling is rejected at
         # bind time and never fires, with nothing reported at press time, so

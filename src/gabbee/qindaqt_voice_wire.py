@@ -25,6 +25,7 @@ import re
 from typing import Any
 
 from .models import ControllerState
+from .stt.whisper_local import whisper_local_available
 
 SERVICE_NAME = "org.qindaqt.Voice1"
 OBJECT_PATH = "/org/qindaqt/Voice1"
@@ -186,11 +187,11 @@ def build_provider_inventory(config) -> list[tuple[str, str, bool]]:
         return bool(getattr(config, "gemini_api_key", None))
 
     def has_whisper_local() -> bool:
-        try:
-            import faster_whisper  # noqa: F401
-        except Exception:
-            return False
-        return True
+        # AGENT-NOTE: the library alone is not enough -- with no model on
+        # disk, choosing this provider would fail at the next start. And
+        # this runs on every snapshot, so it must not import faster-whisper,
+        # which pulls in CTranslate2, PyAV and tokenizers.
+        return whisper_local_available(config)
 
     inventory = [
         ("elevenlabs", "ElevenLabs Scribe", has_elevenlabs()),

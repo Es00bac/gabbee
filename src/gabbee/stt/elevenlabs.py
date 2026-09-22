@@ -409,7 +409,11 @@ class ElevenLabsSpeechToText:
                 headers={"xi-api-key": api_key},
                 data=data,
                 files={"file": (audio_path.name, handle, "audio/wav")},
-                timeout=120,
+                # Connect like the realtime socket does (10 s); an upload and
+                # transcription still get their two minutes. A single 120
+                # left an unreachable server holding the offline fallback
+                # back for that long.
+                timeout=(10, 120),
             )
         if response.status_code in {401, 403}:
             raise ElevenLabsRealtimeError("auth_error", "ElevenLabs rejected the configured API key.")
@@ -421,7 +425,10 @@ class ElevenLabsSpeechToText:
         body = response.json()
         text = str(body.get("text", "")).strip()
         if not text:
-            raise RuntimeError("ElevenLabs returned an empty transcript.")
+            # Categorized like the realtime event, so the controller can tell
+            # "nobody spoke" from "the service failed" and not hand silence
+            # to the offline fallback.
+            raise ElevenLabsRealtimeError("empty_transcript", "ElevenLabs returned an empty transcript.")
         return TranscriptionResult(
             text=text,
             provider=self.provider_name,

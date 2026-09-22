@@ -9,7 +9,7 @@ The primary runtime is:
 1. Capture the active non-Gabbee KWin window and focused AT-SPI control when push-to-talk begins.
 2. Open an ElevenLabs `scribe_v2_realtime` session with manual commit, the previous Gabbee dictation tail, and any opted-in profile hints.
 3. Tee mono 16 kHz PCM to the WebSocket and a recovery WAV while showing partial text only as bar/preedit state.
-4. Commit once on release; use Scribe v2 batch recovery if realtime fails.
+4. Commit once on release; use Scribe v2 batch recovery if realtime fails, and Whisper on this computer if batch recovery fails too (never for a "nobody spoke" answer). The local model starts loading as soon as the realtime connection fails.
 5. Parse semantic numbers/entities and spoken layout using captured surrounding text and the selected schema-v3 app profile.
 6. Deliver once through verified IBus, AT-SPI, restored clipboard paste, or `dotool`, retaining failed audio and deleting successful audio.
 
@@ -19,6 +19,7 @@ Normal dictation never enters command dispatch. The separate command shortcut re
 
 - `src/gabbee/models.py`: public context, transcript, target, and typed action models.
 - `src/gabbee/stt/base.py`, `stt/elevenlabs.py`: batch/streaming contracts and Scribe realtime implementation.
+- `src/gabbee/stt/whisper_local.py`: offline-first model lookup (`faster-whisper/<name>` under the XDG data directories) and faster-whisper transcription; the controller's offline fallback and the `whisper_local` provider both use it.
 - `src/gabbee/audio.py`: PCM streaming plus recovery WAV.
 - `src/gabbee/number_normalizer.py`, `text_processor.py`: semantic and punctuation pipeline.
 - `src/gabbee/output.py`: focus-aware delivery router and clipboard restoration.

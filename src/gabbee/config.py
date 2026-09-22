@@ -9,6 +9,15 @@ from dotenv import dotenv_values, load_dotenv
 from .app_paths import AppPaths, default_paths
 
 
+# AGENT-NOTE: chosen by measurement, CPU only, on a Ryzen 9 3900X and a
+# Ryzen 7 5825U: the most accurate model that still finalizes a 5-8 s
+# utterance in under two seconds (about 1.0 s and 1.7 s). large-v3-turbo
+# was the most accurate but took 5.5-7 s, because Whisper always encodes a
+# padded 30 s window. It is also what the distribution installs; the README
+# has the measurements.
+DEFAULT_WHISPER_LOCAL_MODEL = "distil-small.en"
+
+
 @dataclass(slots=True)
 class AppConfig:
     paths: AppPaths
@@ -29,11 +38,25 @@ class AppConfig:
     # them to the XKB keysym names the portal wants.
     toggle_shortcut: str = "Media Previous"
     command_shortcut: str = "Media Stop"
-    whisper_local_model: str = "tiny"
+    whisper_local_model: str = DEFAULT_WHISPER_LOCAL_MODEL
     whisper_local_device: str = "cpu"
-    whisper_local_compute_type: str = "default"
+    # "auto" -- and "default", which is what older settings files persisted
+    # -- is int8 on a CPU and the model's own precision on a GPU.
+    whisper_local_compute_type: str = "auto"
     whisper_local_rocm_gfx_version: str = ""
     whisper_local_fallback_device: str = "cpu"
+    # 0 is one thread per physical core. SMT siblings made the encoder slower
+    # on both machines this was measured on, and so did faster-whisper's own
+    # default of four.
+    whisper_local_cpu_threads: int = 0
+    whisper_local_beam_size: int = 5
+    # AGENT-GUARD: offline-first. A model that is not on disk is never fetched
+    # unless this is switched on; see stt.whisper_local.resolve_model.
+    whisper_local_allow_download: bool = False
+    # Tried when the configured provider fails outright -- no network, no
+    # credit, no key. "none" restores the old behaviour, where the recording
+    # is only retained for Retry.
+    stt_fallback_provider: str = "whisper_local"
     gemini_api_key: str | None = None
     gemini_model: str = "gemini-2.5-flash"
     vertex_project: str | None = None
@@ -68,6 +91,14 @@ class AppConfig:
                 self.whisper_local_rocm_gfx_version = updates["GABBEE_WHISPER_LOCAL_ROCM_GFX_VERSION"]
             if "GABBEE_WHISPER_LOCAL_FALLBACK_DEVICE" in updates:
                 self.whisper_local_fallback_device = updates["GABBEE_WHISPER_LOCAL_FALLBACK_DEVICE"]
+            if "GABBEE_WHISPER_LOCAL_CPU_THREADS" in updates:
+                self.whisper_local_cpu_threads = _get_int(updates, "GABBEE_WHISPER_LOCAL_CPU_THREADS", 0)
+            if "GABBEE_WHISPER_LOCAL_BEAM_SIZE" in updates:
+                self.whisper_local_beam_size = _get_int(updates, "GABBEE_WHISPER_LOCAL_BEAM_SIZE", 5)
+            if "GABBEE_WHISPER_LOCAL_ALLOW_DOWNLOAD" in updates:
+                self.whisper_local_allow_download = _get_bool(updates, "GABBEE_WHISPER_LOCAL_ALLOW_DOWNLOAD", False)
+            if "GABBEE_STT_FALLBACK_PROVIDER" in updates:
+                self.stt_fallback_provider = updates["GABBEE_STT_FALLBACK_PROVIDER"].strip().lower()
             if "GABBEE_SAMPLE_RATE" in updates:
                 self.sample_rate = int(updates["GABBEE_SAMPLE_RATE"])
             if "GABBEE_ELEVENLABS_REALTIME_MODEL_ID" in updates:
@@ -115,6 +146,10 @@ class AppConfig:
             "GABBEE_WHISPER_LOCAL_COMPUTE_TYPE",
             "GABBEE_WHISPER_LOCAL_ROCM_GFX_VERSION",
             "GABBEE_WHISPER_LOCAL_FALLBACK_DEVICE",
+            "GABBEE_WHISPER_LOCAL_CPU_THREADS",
+            "GABBEE_WHISPER_LOCAL_BEAM_SIZE",
+            "GABBEE_WHISPER_LOCAL_ALLOW_DOWNLOAD",
+            "GABBEE_STT_FALLBACK_PROVIDER",
             "GABBEE_KEYWORDS",
         ]
         for key in keys_to_save:
@@ -273,10 +308,14 @@ def load_config(paths: AppPaths | None = None) -> AppConfig:
                                  "Media Previous"),
         command_shortcut=_get_str(merged_env, "GABBEE_COMMAND_SHORTCUT",
                                   "Media Stop"),
-        whisper_local_model=_get_str(merged_env, "GABBEE_WHISPER_LOCAL_MODEL", "tiny"),
+        whisper_local_model=_get_str(merged_env, "GABBEE_WHISPER_LOCAL_MODEL", DEFAULT_WHISPER_LOCAL_MODEL),
         whisper_local_device=_get_str(merged_env, "GABBEE_WHISPER_LOCAL_DEVICE", "cpu").lower(),
-        whisper_local_compute_type=_get_str(merged_env, "GABBEE_WHISPER_LOCAL_COMPUTE_TYPE", "default"),
+        whisper_local_compute_type=_get_str(merged_env, "GABBEE_WHISPER_LOCAL_COMPUTE_TYPE", "auto"),
         whisper_local_rocm_gfx_version=_get_str(merged_env, "GABBEE_WHISPER_LOCAL_ROCM_GFX_VERSION", ""),
         whisper_local_fallback_device=_get_str(merged_env, "GABBEE_WHISPER_LOCAL_FALLBACK_DEVICE", "cpu").lower(),
+        whisper_local_cpu_threads=_get_int(merged_env, "GABBEE_WHISPER_LOCAL_CPU_THREADS", 0),
+        whisper_local_beam_size=_get_int(merged_env, "GABBEE_WHISPER_LOCAL_BEAM_SIZE", 5),
+        whisper_local_allow_download=_get_bool(merged_env, "GABBEE_WHISPER_LOCAL_ALLOW_DOWNLOAD", False),
+        stt_fallback_provider=_get_str(merged_env, "GABBEE_STT_FALLBACK_PROVIDER", "whisper_local").lower(),
         keyword_map=keyword_map,
     )

@@ -10,6 +10,7 @@ The project is experimental, but its core paths are implemented and covered by a
 - Live partial text in the bar and IBus preedit; partials are never typed as final text.
 - Simultaneous mono 16 kHz PCM streaming and a temporary recovery WAV.
 - Automatic Scribe v2 batch fallback after connection, stream, commit, authentication, quota, or protocol failure.
+- Offline dictation: when batch recovery fails too — no network, no credit, no key — the same recording is transcribed on this computer with Whisper. See [Offline dictation](#offline-dictation).
 - Exactly one final delivery, with failed audio retained for Retry and successful audio removed.
 - Semantic formatting for prose-smart numbers, phones, ZIP/PIN/OTP values, versions, IPs, ports, dates, times, money, percentages, measurements, identifiers, fractions, ordinals, signs, decimals, and magnitudes.
 - Spoken punctuation, paragraphs, quotes, parentheses, dashes, slashes, and `literal …` escaping.
@@ -116,7 +117,39 @@ Important keys:
 - `GABBEE_SAMPLE_RATE` (the realtime path is mono 16 kHz)
 - `GABBEE_TOGGLE_SHORTCUT` (default `F5`)
 - `GABBEE_COMMAND_SHORTCUT` (default `F6`)
-- `GABBEE_WHISPER_LOCAL_MODEL`, `GABBEE_WHISPER_LOCAL_DEVICE`, and related local-Whisper settings
+- `GABBEE_STT_FALLBACK_PROVIDER` (default `whisper_local`; `none` disables the offline fallback)
+- `GABBEE_WHISPER_LOCAL_MODEL` (default `distil-small.en`; a faster-whisper model name or a model directory)
+- `GABBEE_WHISPER_LOCAL_COMPUTE_TYPE` (default `auto`: int8 on a CPU, the model's own precision on a GPU)
+- `GABBEE_WHISPER_LOCAL_CPU_THREADS` (default `0`: one thread per physical core)
+- `GABBEE_WHISPER_LOCAL_BEAM_SIZE` (default `5`)
+- `GABBEE_WHISPER_LOCAL_ALLOW_DOWNLOAD` (default `false`: never fetch a model that is not on disk)
+- `GABBEE_WHISPER_LOCAL_DEVICE`, `GABBEE_WHISPER_LOCAL_FALLBACK_DEVICE`, `GABBEE_WHISPER_LOCAL_ROCM_GFX_VERSION`
+
+## Offline dictation
+
+Every dictation and command is tried in this order, and delivered once:
+
+1. ElevenLabs Scribe v2 Realtime, streamed while the key is held.
+2. Scribe v2 batch recovery of the same recording.
+3. Whisper on this computer ([faster-whisper](https://github.com/SYSTRAN/faster-whisper) on CTranslate2), when step 2 fails for any reason except "nobody spoke".
+
+The local model loads the first time it is needed — as soon as the realtime connection fails, so usually while you are still talking — and stays loaded. If the local model fails as well, both errors are shown and the recording is kept for Retry. Set `GABBEE_STT_FALLBACK_PROVIDER=none` to keep the old behaviour, or `GABBEE_STT_PROVIDER=whisper_local` to dictate without any network at all; on QindaQt the provider is also chosen in Settings > Voice.
+
+Models are CTranslate2 conversions looked up by name in `faster-whisper/<name>/` below `$XDG_DATA_HOME` (`~/.local/share`) and then each of `$XDG_DATA_DIRS` (`/usr/local/share:/usr/share`). On Gentoo, `app-accessibility/gabbee[whisper]` (the default) pulls in `dev-python/faster-whisper` and `app-accessibility/faster-whisper-models`, which installs `distil-small.en` under `/usr/share/faster-whisper`. Nothing is downloaded at run time: the model is read with `local_files_only` and `HF_HUB_OFFLINE=1`. A configured model that is not installed is replaced by the installed one (the default first) rather than turning offline dictation off.
+
+The default was chosen by measurement, CPU only, on the Qinda machines: int8, one thread per physical core, beam 5, time from key release to text for a 5–8 s utterance. Word error rate is over 50 clips of 2–9 s, scored against two strong references that themselves disagree on 5.8% of words, mostly number and hyphen formatting:
+
+| Model | Ryzen 9 3900X, 12 cores | Ryzen 7 5825U, 8 cores | WER vs `large-v3-turbo` / vs `distil-large-v3` |
+| --- | --- | --- | --- |
+| `large-v3-turbo` | 5.5 s | 7.0 s | — / 5.8% |
+| `distil-medium.en` | 3.2 s | 4.0 s | |
+| `small.en` | 1.4 s | 1.9 s | 9.3% / 7.1% |
+| **`distil-small.en`** | **1.0 s** | **1.7 s** | 10.4% / 4.9% |
+| `base.en` | | 0.7 s | 12.3% / 6.7% |
+
+Whisper always encodes a padded 30 s window, so latency barely depends on utterance length and the encoder sets the floor; encoding only the spoken audio was tried and rejected, because it makes these models repeat or drop phrases. `small.en` is as accurate as `distil-small.en` but slower, and with greedy decoding it occasionally reduces a whole utterance to one word. `large-v3-turbo` is worth installing only with a GPU.
+
+For a development checkout, `pip install -e .[whisper_local]` and put a model directory in `~/.local/share/faster-whisper/`.
 
 Advanced vocabulary, commands, macros, reusable templates, behavior, and profiles live in the XDG config directory as schema-v3 JSON and are managed through Command Studio.
 

@@ -44,6 +44,27 @@ class ConfigWindowTests(unittest.TestCase):
             self.assertEqual(window.command_studio_button.text(), "Command Studio...")
             window.close()
 
+    def test_offline_whisper_settings_round_trip(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            config = make_config(Path(tmp))
+            config.whisper_local_model = "/opt/models/my-whisper"
+            config.whisper_local_compute_type = "default"
+            window = ConfigWindow(config)
+
+            # A model outside the list survives instead of becoming its first entry.
+            self.assertEqual(window.whisper_model.currentText(), "/opt/models/my-whisper")
+            self.assertEqual(window.whisper_compute_type.currentText(), "auto")
+            self.assertTrue(window.offline_fallback.isChecked())
+            self.assertEqual(window.whisper_cpu_threads.text(), "Auto (one per core)")
+
+            window.offline_fallback.setChecked(False)
+            window.whisper_cpu_threads.setValue(8)
+            updates = window.get_config_dict()
+            self.assertEqual(updates["GABBEE_STT_FALLBACK_PROVIDER"], "none")
+            self.assertEqual(updates["GABBEE_WHISPER_LOCAL_CPU_THREADS"], "8")
+            self.assertEqual(updates["GABBEE_WHISPER_LOCAL_MODEL"], "/opt/models/my-whisper")
+            window.close()
+
 
 if __name__ == "__main__":
     unittest.main()

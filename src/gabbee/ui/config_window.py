@@ -15,15 +15,17 @@ from PyQt6.QtWidgets import (
     QLineEdit,
     QPlainTextEdit,
     QPushButton,
+    QSpinBox,
     QStackedWidget,
     QTabWidget,
     QVBoxLayout,
     QWidget,
 )
 
-from ..config import AppConfig
+from ..config import DEFAULT_WHISPER_LOCAL_MODEL, AppConfig
 from ..diagnostics import DiagnosticsLog, build_redacted_report, export_redacted_report
 from ..secret_store import save_api_key
+from ..stt.whisper_local import installed_models
 
 
 ENTITY_HINTS = ("phone", "zip", "date", "time", "money", "measurement", "id", "url", "filename", "ip")
@@ -50,6 +52,9 @@ class ConfigWindow(QDialog):
         self.stt_provider.addItems(["elevenlabs", "gemini", "whisper_local", "mock"])
         self.stt_provider.setCurrentText(config.stt_provider)
         general.addRow("STT Provider:", self.stt_provider)
+        self.offline_fallback = QCheckBox("Use Whisper on this computer when online recognition fails")
+        self.offline_fallback.setChecked(config.stt_fallback_provider == "whisper_local")
+        general.addRow("Offline:", self.offline_fallback)
         self.toggle_shortcut = QLineEdit(config.toggle_shortcut)
         general.addRow("Dictation Shortcut:", self.toggle_shortcut)
         self.command_shortcut = QLineEdit(config.command_shortcut)
@@ -143,8 +148,13 @@ class ConfigWindow(QDialog):
     def _build_whisper_page(self) -> None:
         page = QWidget()
         layout = QFormLayout(page)
+        # Editable: a model directory or any faster-whisper name is valid, and
+        # a non-editable combo would silently save its first entry instead.
         self.whisper_model = QComboBox()
-        self.whisper_model.addItems(["tiny", "base", "small", "medium", "large-v3"])
+        self.whisper_model.setEditable(True)
+        models = [DEFAULT_WHISPER_LOCAL_MODEL, "base.en", "small.en", "large-v3-turbo"]
+        models += [name for name in installed_models() if name not in models]
+        self.whisper_model.addItems(models)
         self.whisper_model.setCurrentText(self.config.whisper_local_model)
         layout.addRow("Whisper Model:", self.whisper_model)
         self.whisper_device = QComboBox()
@@ -152,9 +162,16 @@ class ConfigWindow(QDialog):
         self.whisper_device.setCurrentText(self.config.whisper_local_device)
         layout.addRow("Whisper Device:", self.whisper_device)
         self.whisper_compute_type = QComboBox()
-        self.whisper_compute_type.addItems(["default", "int8", "float16", "float32"])
-        self.whisper_compute_type.setCurrentText(self.config.whisper_local_compute_type)
+        self.whisper_compute_type.addItems(["auto", "int8", "float32", "float16"])
+        self.whisper_compute_type.setCurrentText(
+            "auto" if self.config.whisper_local_compute_type in {"", "default"} else self.config.whisper_local_compute_type
+        )
         layout.addRow("Compute Type:", self.whisper_compute_type)
+        self.whisper_cpu_threads = QSpinBox()
+        self.whisper_cpu_threads.setRange(0, 256)
+        self.whisper_cpu_threads.setSpecialValueText("Auto (one per core)")
+        self.whisper_cpu_threads.setValue(self.config.whisper_local_cpu_threads)
+        layout.addRow("CPU Threads:", self.whisper_cpu_threads)
         self.whisper_rocm_gfx_version = QLineEdit(self.config.whisper_local_rocm_gfx_version)
         layout.addRow("ROCm GFX Override:", self.whisper_rocm_gfx_version)
         self.whisper_fallback_device = QComboBox()
@@ -183,6 +200,8 @@ class ConfigWindow(QDialog):
             "GABBEE_WHISPER_LOCAL_COMPUTE_TYPE": self.whisper_compute_type.currentText(),
             "GABBEE_WHISPER_LOCAL_ROCM_GFX_VERSION": self.whisper_rocm_gfx_version.text(),
             "GABBEE_WHISPER_LOCAL_FALLBACK_DEVICE": self.whisper_fallback_device.currentText(),
+            "GABBEE_WHISPER_LOCAL_CPU_THREADS": str(self.whisper_cpu_threads.value()),
+            "GABBEE_STT_FALLBACK_PROVIDER": "whisper_local" if self.offline_fallback.isChecked() else "none",
             "GABBEE_SAMPLE_RATE": self.sample_rate.text(),
             "GABBEE_GEMINI_MODEL": self.gemini_model.text(),
             "GABBEE_VERTEX_PROJECT": self.vertex_project.text(),
