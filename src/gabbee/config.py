@@ -262,7 +262,12 @@ def load_config(paths: AppPaths | None = None) -> AppConfig:
         vertex_location=_get_str(merged_env, "GABBEE_VERTEX_LOCATION", "us-central1"),
         audio_source=_get_optional_str(merged_env, "GABBEE_AUDIO_SOURCE"),
         sample_rate=_get_int(merged_env, "GABBEE_SAMPLE_RATE", 16000),
-        fallback_sink=_get_str(merged_env, "GABBEE_FALLBACK_SINK", "clipboard"),
+        # AGENT-NOTE: no clipboard mirror by default. "clipboard" copies every
+        # dictation to the clipboard on top of whatever route actually
+        # delivered it, so it silently clobbers whatever the user had copied,
+        # and a successful input-method delivery is indistinguishable from a
+        # failed one. Set GABBEE_FALLBACK_SINK=clipboard to get it back.
+        fallback_sink=_get_str(merged_env, "GABBEE_FALLBACK_SINK", "none"),
         ui_title=_get_str(merged_env, "GABBEE_UI_TITLE", "Gabbee"),
         toggle_shortcut=_get_str(merged_env, "GABBEE_TOGGLE_SHORTCUT",
                                  "Media Previous"),

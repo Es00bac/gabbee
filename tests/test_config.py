@@ -275,3 +275,42 @@ class ConfigTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ClipboardMirrorDefaultTests(unittest.TestCase):
+    def test_no_clipboard_mirror_by_default(self) -> None:
+        # The mirror copies every dictation to the clipboard on top of the
+        # route that actually delivered it: it clobbers whatever the user had
+        # copied, and makes a successful input-method delivery look identical
+        # to a failed one.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            paths = AppPaths(
+                config_dir=root / "config",
+                state_dir=root / "state",
+                cache_dir=root / "cache",
+                runtime_dir=root / "runtime",
+            )
+            with patch.dict(os.environ, {"GABBEE_ENV_FILE": str(root / "missing.env")}, clear=True):
+                config = load_config(paths)
+
+            self.assertNotEqual(config.fallback_sink, "clipboard")
+
+    def test_clipboard_mirror_can_be_asked_for(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            paths = AppPaths(
+                config_dir=root / "config",
+                state_dir=root / "state",
+                cache_dir=root / "cache",
+                runtime_dir=root / "runtime",
+            )
+            with patch.dict(
+                os.environ,
+                {"GABBEE_ENV_FILE": str(root / "missing.env"),
+                 "GABBEE_FALLBACK_SINK": "clipboard"},
+                clear=True,
+            ):
+                config = load_config(paths)
+
+            self.assertEqual(config.fallback_sink, "clipboard")
