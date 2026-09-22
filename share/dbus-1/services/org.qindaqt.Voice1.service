@@ -1,7 +1,10 @@
 [D-BUS Service]
+# The QindaQt desktop activates its voice provider on demand. It starts
+# headless: the panel applet, the Settings > Voice route and the voice
+# console are the desktop's own interface, so this process shows nothing.
 # The QindaQt desktop activates its voice provider on demand: the panel applet
 # asks for this name the first time it is composed, which is what lets voice
 # work in a fresh session without an autostart race. The bar is the provider,
 # so starting it is starting the service.
 Name=org.qindaqt.Voice1
-Exec=/usr/bin/gabbee-bar
+Exec=/usr/bin/gabbee-service

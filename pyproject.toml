@@ -33,6 +33,8 @@ whisper_local = [
 
 [project.scripts]
 gabbee-bar = "gabbee.main_bar:main"
+# The headless provider QindaQt activates: no window, no tray.
+gabbee-service = "gabbee.main_service:main"
 gabbee-engine = "gabbee.main_engine:main"
 gabbee-commit = "gabbee.ibus_client:main"
 gabbee-install-ibus = "gabbee.install:main"
