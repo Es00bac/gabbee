@@ -277,7 +277,7 @@ class TextDeliveryRouter:
     def deliver(self, text: str, target: AppContext | None = None) -> DeliveryResult:
         attempted: list[str] = []
         details: list[str] = []
-        focused = self._target_is_focused(target)
+        focused, focus_known = self._focus_state(target)
         direct_typing_attempted = False
 
         # Preserve the long-standing Gabbee default: type directly into the
@@ -296,7 +296,7 @@ class TextDeliveryRouter:
         # LXQt on Labwc).  A successful commit proves that Gabbee's engine is
         # active in the current field; a failed commit simply continues down
         # the recovery chain.
-        if focused or target is None:
+        if focused or target is None or not focus_known:
             attempted.append("ibus")
             result = self._deliver_text(self.ibus, text, "ibus")
             details.append(result.detail)
@@ -427,12 +427,35 @@ class TextDeliveryRouter:
         return clearer()
 
     def _target_is_focused(self, target: AppContext | None) -> bool:
-        if target is None or self.current_context is None:
-            return target is None
+        focused, _known = self._focus_state(target)
+        return focused
+
+    def _focus_state(self, target: AppContext | None) -> tuple[bool, bool]:
+        """Return (focused, known).
+
+        AGENT-GUARD: "not focused" and "cannot tell" are different answers and
+        must not collapse into one. The context service returns None whenever
+        it cannot identify the active window -- including when it mistakes it
+        for Gabbee's own -- and treating that as "a different window has focus"
+        skips every route that needs a focused target, IBus included. IBus is
+        the one route that cannot deliver to the wrong window, because it
+        commits into whatever holds the focused input context; refusing to try
+        it because we failed to *name* that window is exactly backwards.
+        """
+        if target is None:
+            return True, True
+        if self.current_context is None:
+            return False, False
         try:
-            return target.same_target(self.current_context())
+            current = self.current_context()
         except Exception:
-            return False
+            return False, False
+        if current is None:
+            return False, False
+        try:
+            return bool(target.same_target(current)), True
+        except Exception:
+            return False, False
 
     @staticmethod
     def _is_terminal_target(target: AppContext | None, focused: bool) -> bool:

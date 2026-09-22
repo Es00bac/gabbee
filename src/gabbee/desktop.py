@@ -107,8 +107,17 @@ class AppContextService:
         window_backend: WindowBackend,
         accessibility_backend: AccessibilityBackend | None = None,
         *,
-        excluded_desktop_ids: tuple[str, ...] = ("gabbee", "gabbee.desktop"),
-        excluded_title_pattern: str = r"\bGabbee\b",
+        excluded_desktop_ids: tuple[str, ...] = (
+            "gabbee", "gabbee.desktop", "gabbee-bar", "gabbee-bar.desktop",
+        ),
+        # AGENT-GUARD: anchored, not a bare word match. r"\bGabbee\b" matched
+        # any window that merely mentions Gabbee -- a terminal running it, an
+        # editor with its source open, a browser tab about it -- and every one
+        # of those became undeliverable, because a target ruled out as "our own
+        # UI" yields no context and the router then skips the focused routes.
+        # The desktop id is the reliable discriminator; the title is a
+        # fallback for windows that report no id.
+        excluded_title_pattern: str = r"^Gabbee\b",
     ) -> None:
         self.window_backend = window_backend
         self.accessibility_backend = accessibility_backend or NullAccessibilityBackend()
@@ -149,8 +158,16 @@ class AppContextService:
         return captured.same_target(self.current())
 
     def _is_gabbee(self, app: AppContext) -> bool:
+        # AGENT-GUARD: the desktop id decides. The title is consulted only for
+        # a window that reports no id at all, because a title match cannot
+        # tell Gabbee's own bar from a terminal running it, an editor holding
+        # its source, or a browser tab about it -- and every window wrongly
+        # ruled out here yields no context, which makes the router skip every
+        # focused route and deliver nowhere.
         desktop_id = app.desktop_file_id.casefold().removesuffix(".desktop")
-        return desktop_id in self.excluded_desktop_ids or bool(self.excluded_title_pattern.search(app.title))
+        if desktop_id:
+            return desktop_id in self.excluded_desktop_ids
+        return bool(self.excluded_title_pattern.search(app.title))
 
     def _active_context(self) -> AppContext | None:
         try:

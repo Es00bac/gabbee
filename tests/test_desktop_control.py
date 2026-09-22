@@ -213,3 +213,50 @@ def test_kwin_qt_bridge_marshals_worker_query_to_application_thread(monkeypatch)
     assert not worker.is_alive()
     assert result == [expected]
     assert callback_threads == [application_thread]
+
+
+def test_a_window_that_merely_mentions_gabbee_is_still_a_target() -> None:
+    # r"\bGabbee\b" matched any window whose title mentions Gabbee -- a
+    # terminal running it, an editor with its source open, a browser tab about
+    # it. Each became undeliverable: ruled out as "our own UI", it yields no
+    # context, and the router then skips every focused route.
+    from gabbee.desktop import AppContextService
+
+    class OneWindow:
+        def __init__(self, ctx):
+            self._ctx = ctx
+
+        def active_window(self):
+            return self._ctx
+
+        def list_windows(self):
+            return [self._ctx]
+
+    from gabbee.models import AppContext
+
+    user_window = AppContext(
+        desktop_file_id="org.qindaqt.QQTerm",
+        title="Gabbee voice dictation QindaQt integration",
+        window_id="term-1",
+    )
+    service = AppContextService(OneWindow(user_window))
+    assert service.capture() is not None
+    assert service.capture().window_id == "term-1"
+
+
+def test_gabbees_own_window_is_still_excluded() -> None:
+    from gabbee.desktop import AppContextService
+    from gabbee.models import AppContext
+
+    class OneWindow:
+        def __init__(self, ctx):
+            self._ctx = ctx
+
+        def active_window(self):
+            return self._ctx
+
+        def list_windows(self):
+            return [self._ctx]
+
+    own = AppContext(desktop_file_id="gabbee-bar", title="Gabbee", window_id="bar-1")
+    assert AppContextService(OneWindow(own)).capture() is None

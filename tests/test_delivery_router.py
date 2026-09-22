@@ -552,3 +552,34 @@ def test_clipboard_paste_restores_previous_clipboard() -> None:
     assert key_sink.keys == ["Control+v"]
     assert clipboard.writes == [b"dictated text", b"private prior value"]
     assert clipboard.value == b"private prior value"
+
+
+def test_ibus_is_used_when_the_focused_window_cannot_be_identified() -> None:
+    # The context service returns None whenever it cannot name the active
+    # window -- including when its own exclusion rule mistakes the user's
+    # window for Gabbee's. Collapsing that into "another window has focus"
+    # skipped every focused route, and delivery reported route None while
+    # typing nowhere. IBus cannot deliver to the wrong window: it commits into
+    # whatever holds the focused input context.
+    captured = AppContext(window_id="one", focused_selector="editor")
+    value, ibus, accessibility, paste, typing = router(
+        active=None, captured=captured, ibus_ok=True
+    )
+    result = value.deliver("hello", captured)
+    assert result.ok and result.method == "ibus"
+    assert "ibus" in result.attempted_methods
+    assert ibus.texts == ["hello"]
+    assert accessibility.calls == [] and paste.texts == []
+
+
+def test_ibus_is_skipped_when_another_window_definitely_has_focus() -> None:
+    # Knowing a different window has focus is a real answer, and it still
+    # rules IBus out: committing there would type into the wrong window.
+    captured = AppContext(window_id="one", focused_selector="editor")
+    elsewhere = AppContext(window_id="two", focused_selector="editor")
+    value, ibus, _accessibility, _paste, _typing = router(
+        active=elsewhere, captured=captured, ibus_ok=True
+    )
+    result = value.deliver("hello", captured)
+    assert result.method != "ibus"
+    assert ibus.texts == []
