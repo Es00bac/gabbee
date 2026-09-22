@@ -368,7 +368,19 @@ class PortalPushToTalkBinding(QObject):
                 f"Global shortcut configuration unavailable: {exc}. Existing global shortcuts remain active."
             )
 
+    # AGENT-GUARD: the session token must stay the same across restarts. KDE
+    # names the KGlobalAccel component after it ("token_" + this string), so a
+    # fresh random token registers a brand-new component on every start while
+    # the previous one is never released. The dead components keep squatting
+    # their accelerators, and the next start binds nothing at all -- silently,
+    # because a shortcut that was never granted reports no error at press
+    # time. Request tokens stay random: the portal requires those to be unique
+    # per request, and they name short-lived request objects, not components.
+    SESSION_TOKEN = "gabbee_session_shortcuts"
+
     def _token(self, prefix: str) -> str:
+        if prefix == "session":
+            return self.SESSION_TOKEN
         return f"gabbee_{prefix}_{secrets.token_hex(4)}"
 
     def _on_create_session_response(self, response: int, results: dict[str, object]) -> None:

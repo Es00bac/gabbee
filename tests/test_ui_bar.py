@@ -697,3 +697,35 @@ class FloatingBarTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PortalSessionTokenTests(unittest.TestCase):
+    def test_session_token_is_stable_across_bindings(self) -> None:
+        # KDE names the KGlobalAccel component after the session token. A
+        # random token per start leaks a component that keeps squatting the
+        # accelerators, so the next start binds nothing and says nothing --
+        # exactly how a working shortcut turns silently dead.
+        from gabbee.ui.global_shortcuts import PortalPushToTalkBinding
+
+        spec = dict(
+            shortcut_text="Media Previous",
+            on_pressed=lambda: None,
+            on_released=lambda: None,
+            on_status_change=lambda ok, message: None,
+        )
+        first = PortalPushToTalkBinding(**spec)
+        second = PortalPushToTalkBinding(**spec)
+        self.assertEqual(first._token("session"), second._token("session"))
+
+    def test_request_tokens_stay_unique(self) -> None:
+        # The portal requires a unique handle per request; only the session
+        # token is pinned.
+        from gabbee.ui.global_shortcuts import PortalPushToTalkBinding
+
+        binding = PortalPushToTalkBinding(
+            shortcut_text="Media Previous",
+            on_pressed=lambda: None,
+            on_released=lambda: None,
+            on_status_change=lambda ok, message: None,
+        )
+        self.assertNotEqual(binding._token("create"), binding._token("create"))
