@@ -3,9 +3,8 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
-from PyQt6.QtCore import QTimer
 from PyQt6.QtGui import QIcon
-from PyQt6.QtWidgets import QApplication, QDialog
+from PyQt6.QtWidgets import QApplication
 
 from .config import load_config
 from .control import GabbeeControlService
@@ -16,7 +15,6 @@ from .ui.bar import FloatingBar
 from .ui.command_studio import CommandStudioWindow
 from .ui.tray import GabbeeTrayIcon
 from .ui.config_window import ConfigWindow
-from .ui.first_run import FirstRunWizard
 from .ui.global_shortcuts import shortcut_binding_factory_for_session
 from .ui.sounds import FeedbackSounds
 
@@ -117,22 +115,13 @@ def main(argv: list[str] | None = None) -> int:
     window.settings_requested.connect(show_config)
     tray.show()
 
-    # AGENT-GUARD: first-run setup runs only after the bus names are held.
-    # gabbee-bar is D-Bus activated by QindaQt's voice applet, and an
-    # activation that blocks on a modal wizard never registers
-    # org.qindaqt.Voice1: the bus gives up after its start timeout and the
-    # applet reports a provider that is, from its side, simply absent. The
-    # wizard is worth showing, so it is deferred rather than dropped, and its
-    # results are applied the same way the settings dialog applies them.
-    if not config.paths.setup_marker.exists():
-        def run_first_run_setup() -> None:
-            wizard = FirstRunWizard(config)
-            if wizard.exec() == QDialog.DialogCode.Accepted:
-                controller.reload_transcriber()
-                window.apply_shortcuts(
-                    config.toggle_shortcut, config.command_shortcut)
-
-        QTimer.singleShot(0, run_first_run_setup)
+    # AGENT-GUARD: startup never opens the setup wizard. gabbee-bar is D-Bus
+    # activated by QindaQt's voice applet, so a dialog here is an interruption
+    # the user did not ask for, on every single session, in front of whatever
+    # they were doing -- and when it was modal it also held the activation
+    # until the bus timed out. The shipped shortcut defaults work unattended,
+    # QindaQt's Settings > Voice route is where this desktop configures voice,
+    # and `gabbee-install-ibus --setup` still runs the wizard on demand.
 
     window.show()
     return app.exec()

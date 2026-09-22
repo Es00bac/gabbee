@@ -169,7 +169,17 @@ class ConfigTests(unittest.TestCase):
             self.assertEqual(config.whisper_local_rocm_gfx_version, "10.3.0")
             self.assertEqual(config.whisper_local_fallback_device, "cpu")
 
-    def test_defaults_toggle_shortcut_to_f5(self) -> None:
+    def test_media_shortcut_defaults_reach_the_portal_spelling(self) -> None:
+        # A media key sent to the portal in Qt's human spelling is rejected at
+        # bind time and never fires, with nothing reported at press time, so
+        # the default and its accelerator are pinned together.
+        from gabbee.ui.global_shortcuts import normalize_portal_trigger
+
+        self.assertEqual(normalize_portal_trigger("Media Previous"), "XF86AudioPrev")
+        self.assertEqual(normalize_portal_trigger("Media Stop"), "XF86AudioStop")
+        self.assertEqual(normalize_portal_trigger("F5"), "F5")
+
+    def test_defaults_shortcuts_to_unused_media_keys(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             paths = AppPaths(
@@ -181,8 +191,10 @@ class ConfigTests(unittest.TestCase):
             with patch.dict(os.environ, {"GABBEE_ENV_FILE": str(root / "missing.env")}, clear=True):
                 config = load_config(paths)
 
-            self.assertEqual(config.toggle_shortcut, "F5")
-            self.assertEqual(config.command_shortcut, "F6")
+            # Media Back and Stop are the transport keys a music player
+            # leaves alone; Play/Pause/Forward stay free for it.
+            self.assertEqual(config.toggle_shortcut, "Media Previous")
+            self.assertEqual(config.command_shortcut, "Media Stop")
 
     def test_reads_toggle_shortcut_override(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

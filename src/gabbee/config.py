@@ -22,8 +22,13 @@ class AppConfig:
     sample_rate: int
     fallback_sink: str
     ui_title: str
-    toggle_shortcut: str = "F5"
-    command_shortcut: str = "F6"
+    # AGENT-NOTE: media Back and Stop are the two transport keys that are
+    # almost never bound to anything -- Play/Pause/Forward stay free for the
+    # music player they belong to. They are Qt key-sequence spellings, which
+    # is what QKeySequenceEdit round-trips; normalize_portal_trigger() maps
+    # them to the XKB keysym names the portal wants.
+    toggle_shortcut: str = "Media Previous"
+    command_shortcut: str = "Media Stop"
     whisper_local_model: str = "tiny"
     whisper_local_device: str = "cpu"
     whisper_local_compute_type: str = "default"
@@ -259,8 +264,10 @@ def load_config(paths: AppPaths | None = None) -> AppConfig:
         sample_rate=_get_int(merged_env, "GABBEE_SAMPLE_RATE", 16000),
         fallback_sink=_get_str(merged_env, "GABBEE_FALLBACK_SINK", "clipboard"),
         ui_title=_get_str(merged_env, "GABBEE_UI_TITLE", "Gabbee"),
-        toggle_shortcut=_get_str(merged_env, "GABBEE_TOGGLE_SHORTCUT", "F5"),
-        command_shortcut=_get_str(merged_env, "GABBEE_COMMAND_SHORTCUT", "F6"),
+        toggle_shortcut=_get_str(merged_env, "GABBEE_TOGGLE_SHORTCUT",
+                                 "Media Previous"),
+        command_shortcut=_get_str(merged_env, "GABBEE_COMMAND_SHORTCUT",
+                                  "Media Stop"),
         whisper_local_model=_get_str(merged_env, "GABBEE_WHISPER_LOCAL_MODEL", "tiny"),
         whisper_local_device=_get_str(merged_env, "GABBEE_WHISPER_LOCAL_DEVICE", "cpu").lower(),
         whisper_local_compute_type=_get_str(merged_env, "GABBEE_WHISPER_LOCAL_COMPUTE_TYPE", "default"),

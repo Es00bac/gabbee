@@ -573,6 +573,24 @@ def shortcut_binding_factory_for_session():
     return PortalPushToTalkBinding
 
 
+# AGENT-GUARD: Qt spells these keys for humans ("Media Previous"); the portal
+# and every compositor below it want the XKB keysym name ("XF86AudioPrev").
+# Without this map a media-key binding is sent verbatim, the portal cannot
+# parse it, and the shortcut silently never fires -- the accelerator is
+# rejected at bind time and nothing reports it at press time.
+MEDIA_KEYSYMS = {
+    "media previous": "XF86AudioPrev",
+    "media next": "XF86AudioNext",
+    "media stop": "XF86AudioStop",
+    "media play": "XF86AudioPlay",
+    "media pause": "XF86AudioPause",
+    "media record": "XF86AudioRecord",
+    "volume up": "XF86AudioRaiseVolume",
+    "volume down": "XF86AudioLowerVolume",
+    "volume mute": "XF86AudioMute",
+}
+
+
 def normalize_portal_trigger(shortcut_text: str) -> str:
     """Convert Qt shortcut text into the portal accelerator spelling."""
     modifier_names = {
@@ -583,6 +601,12 @@ def normalize_portal_trigger(shortcut_text: str) -> str:
         "meta": "LOGO",
         "super": "LOGO",
     }
+    # A media key is a whole accelerator, not a modifier chain, so it is
+    # resolved before the "+" split -- its Qt spelling contains a space, never
+    # a plus.
+    keysym = MEDIA_KEYSYMS.get(shortcut_text.strip().casefold())
+    if keysym is not None:
+        return keysym
     parts = [part.strip() for part in shortcut_text.split("+")]
     normalized: list[str] = []
     for part in parts:
