@@ -1,0 +1,185 @@
+from pathlib import Path
+from unittest.mock import patch
+
+import pytest
+
+from gabbee.voice_watchdog import BACKEND, PORTAL, VOICE, Watchdog, desktop_environment
+
+
+class Harness(Watchdog):
+    def __init__(self):
+        self.events = []
+        self.owners = {VOICE: ":1.1", PORTAL: ":1.2", BACKEND: ":1.3"}
+        self.status = {"state": 1, "enabled": True, "reasonCode": "ok"}
+        self.saved = {"voice": ":1.1", "peers": [":1.2", ":1.3"], "last_repair": 0}
+        self.has_session = True
+        self.correct_display = True
+
+    def restore_environment(self):
+        self.events.append("environment")
+
+    def owner(self, name):
+        return self.owners[name]
+
+    def snapshot(self):
+        if not self.owners[VOICE]:
+            self.owners[VOICE] = ":1.9"
+            self.events.append("activate")
+        return dict(self.status)
+
+    def portal_on_desktop(self, owner):
+        return bool(owner) and self.correct_display
+
+    def shortcut_session_present(self, owner):
+        return self.has_session
+
+    def load_state(self):
+        return dict(self.saved)
+
+    def save_state(self, state):
+        self.saved = dict(state)
+
+    def run(self, *args, **kwargs):
+        self.events.append(args)
+        if "restart" in args:
+            self.owners[PORTAL], self.owners[BACKEND] = ":1.7", ":1.8"
+
+    def restart_voice(self, owner):
+        self.events.append("rebind")
+        self.has_session = True
+        self.owners[VOICE] = ":1.9"
+        return True
+
+
+@pytest.fixture(autouse=True)
+def no_delays():
+    with patch("gabbee.voice_watchdog.time.sleep"):
+        yield
+
+
+def test_healthy_service_is_not_restarted():
+    w = Harness()
+    w.check()
+    assert w.events == ["environment"]
+
+
+def test_missing_portals_are_repaired_and_shortcuts_rebound():
+    w = Harness()
+    w.owners[PORTAL] = ""
+    w.check()
+    assert "rebind" in w.events
+    assert any(isinstance(e, tuple) and "restart" in e for e in w.events)
+    assert w.saved["peers"] == [":1.7", ":1.8"]
+
+
+@pytest.mark.parametrize("state", [0, 2, 3, 4, 5])
+def test_busy_or_unknown_voice_defers_repair_without_forgetting_it(state):
+    w = Harness()
+    w.status["state"] = state
+    w.owners[BACKEND] = ""
+    before = dict(w.saved)
+    w.check()
+    assert w.events == ["environment"]
+    assert w.saved == before
+    w.status["state"] = 1
+    w.check()
+    assert "rebind" in w.events
+
+
+def test_error_does_not_trigger_restart_when_transport_healthy():
+    w = Harness()
+    w.status["state"] = 6
+    w.check()
+    assert w.events == ["environment"]
+
+
+def test_error_can_reconnect_a_broken_transport_without_retrying_audio():
+    w = Harness()
+    w.status["state"] = 6
+    w.has_session = False
+    w.check()
+    assert w.events == ["environment", "rebind"]
+
+
+def test_disabled_voice_is_respected():
+    w = Harness()
+    w.status["enabled"] = False
+    w.owners[PORTAL] = ""
+    w.check()
+    assert w.events == ["environment"]
+
+
+def test_replaced_backend_rebinds_even_with_existing_frontend_session():
+    w = Harness()
+    w.owners[BACKEND] = ":1.4"
+    w.check()
+    assert w.events == ["environment", "rebind"]
+
+
+def test_missing_provider_is_activated():
+    w = Harness()
+    w.owners[VOICE] = ""
+    w.check()
+    assert w.events == ["environment", "activate"]
+
+
+def test_wrong_portal_display_is_repaired():
+    w = Harness()
+    w.correct_display = False
+    w.check()
+    assert "rebind" in w.events
+    assert any(isinstance(e, tuple) and "restart" in e for e in w.events)
+
+
+def test_repair_cooldown_bounds_repeated_failure():
+    w = Harness()
+    w.saved["last_repair"] = 95
+    w.has_session = False
+    with patch("gabbee.voice_watchdog.time.time", return_value=100):
+        w.check()
+    assert w.events == ["environment"]
+
+
+@pytest.mark.parametrize("state,enabled", [(3, True), (4, True), (1, False)])
+def test_restart_rechecks_state_immediately_before_signalling(state, enabled):
+    w = Harness()
+    w.status.update(state=state, enabled=enabled)
+    with patch("gabbee.voice_watchdog.os.pidfd_open") as pidfd:
+        assert not Watchdog.restart_voice(w, ":1.1")
+        pidfd.assert_not_called()
+
+
+def test_virtual_desktop_is_never_authoritative(tmp_path):
+    proc = tmp_path / "12"
+    proc.mkdir()
+    (proc / "comm").write_text("qindaqt-session\n")
+    (proc / "stat").write_text("12 (qindaqt-session) S 11 0 0")
+    with patch("gabbee.voice_watchdog.Path", side_effect=lambda p: tmp_path if p == "/proc" else Path(p)), \
+         patch("gabbee.voice_watchdog.process_arguments", return_value=["kwin_wayland", "--virtual"]), \
+         patch("gabbee.voice_watchdog.process_environment") as env:
+        assert desktop_environment() is None
+        env.assert_not_called()
+
+
+def test_physical_desktop_environment_excludes_secrets(tmp_path):
+    proc = tmp_path / "12"
+    proc.mkdir()
+    (proc / "comm").write_text("qindaqt-session\n")
+    (proc / "stat").write_text("12 (qindaqt-session) S 11 0 0")
+    source = {"DBUS_SESSION_BUS_ADDRESS": "unix:path=/run/user/1000/bus",
+              "WAYLAND_DISPLAY": "qindaqt-0", "XDG_RUNTIME_DIR": "/run/user/1000",
+              "PRIVATE_KEY": "do-not-copy"}
+    with patch("gabbee.voice_watchdog.Path", side_effect=lambda p: tmp_path if p == "/proc" else Path(p)), \
+         patch("gabbee.voice_watchdog.process_arguments", return_value=["/usr/bin/kwin_wayland", "--drm"]), \
+         patch("gabbee.voice_watchdog.process_environment", return_value=source):
+        env = desktop_environment()
+        assert env["WAYLAND_DISPLAY"] == "qindaqt-0"
+        assert "PRIVATE_KEY" not in env
+
+
+def test_snapshot_drops_transcript_fields():
+    w = Watchdog({"XDG_RUNTIME_DIR": "/tmp"})
+    with patch.object(w, "call", return_value={k: {"data": v} for k, v in
+                      {"state": 1, "enabled": True, "reasonCode": "ok",
+                       "lastText": "private", "partialText": "private"}.items()}):
+        assert w.snapshot() == {"state": 1, "enabled": True, "reasonCode": "ok"}

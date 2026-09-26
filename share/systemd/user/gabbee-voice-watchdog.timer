@@ -1,0 +1,10 @@
+[Unit]
+Description=Check the QindaQt dictation connection every 10 seconds
+
+[Timer]
+OnStartupSec=15
+OnUnitInactiveSec=10
+AccuracySec=1
+
+[Install]
+WantedBy=timers.target

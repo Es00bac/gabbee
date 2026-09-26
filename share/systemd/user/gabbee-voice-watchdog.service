@@ -1,0 +1,8 @@
+[Unit]
+Description=Keep QindaQt dictation connected to the physical desktop
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 %h/.local/lib/gabbee/voice_watchdog.py
+TimeoutStartSec=60
+UMask=0077

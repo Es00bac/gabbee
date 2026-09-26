@@ -100,6 +100,38 @@ The first-run wizard configures the provider credential, microphone, two shortcu
 
 ## Configuration
 
+### QindaQt dictation watchdog
+
+If nested desktop tests disconnect the dictation shortcut, install the optional
+user watcher from this checkout:
+
+```bash
+sh scripts/install-voice-watchdog.sh
+systemctl --user status gabbee-voice-watchdog.timer
+journalctl --user -u gabbee-voice-watchdog.service
+```
+
+The timer starts at login and checks every 10 seconds. It finds the physical
+QindaQt session under KWin's `--drm` compositor, restores its activation
+environment if a nested session overwrote it, and repairs missing or misdirected
+KDE/desktop portals. It verifies that Gabbee owns a live shortcut portal session
+and reconnects the provider after a portal restart. It activates a missing
+provider, respects Voice's disabled switch, and defers restarts during recording,
+transcription, or delivery. No physical session (or multiple physical sessions)
+means no action. Repeated repairs have a 30-second cooldown.
+
+The watcher never records, submits audio, retries failed dictation, or logs
+transcripts or credentials. A broken connection can also be repaired from the
+Error state: retained failed recordings stay on disk, but restarting the provider
+clears its in-memory Retry/Undo history. A recognition error alone does not cause
+a restart. API/network/microphone faults are not repaired by this transport
+watcher. This mitigates nested-session interference; the session supervisor
+still needs isolation to prevent other shared desktop services being disturbed.
+
+Installed files are copies in `~/.local/lib/gabbee/` and
+`~/.config/systemd/user/`; rerun the installer after updating this checkout.
+To stop automatic recovery: `systemctl --user disable --now gabbee-voice-watchdog.timer`.
+
 The legacy environment file defaults to `~/.opencasenv/.env`; override it with `GABBEE_ENV_FILE`.
 
 Important keys:
