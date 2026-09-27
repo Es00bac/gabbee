@@ -13,6 +13,13 @@ import signal
 import subprocess
 import time
 
+try:
+    from .recovery_reports import RecoveryReports
+    from .desktop_recovery import check_desktop_services
+except ImportError:
+    from recovery_reports import RecoveryReports
+    from desktop_recovery import check_desktop_services
+
 VOICE = "org.qindaqt.Voice1"
 PORTAL = "org.freedesktop.portal.Desktop"
 BACKEND = "org.freedesktop.impl.portal.desktop.kde"
@@ -58,12 +65,13 @@ class Watchdog:
         self.desktop = desktop
         self.env = dict(os.environ, **desktop)
         self.state_path = Path(desktop["XDG_RUNTIME_DIR"]) / "gabbee-voice-watchdog.json"
+        self.reports = RecoveryReports()
 
     def run(self, *args: str, timeout: int = 8, check: bool = True) -> str:
         result = subprocess.run(args, env=self.env, capture_output=True, text=True, timeout=timeout)
         if check and result.returncode:
             # No command output: D-Bus replies may include private dictation.
-            operation = args[8] if args[0] == "busctl" and len(args) > 8 and args[4] == "call" else args[0]
+            operation = args[8] if args[0] == "busctl" and len(args) > 8 and args[4] == "call" else " ".join(args[:3])
             raise RuntimeError(f"{operation} failed (exit {result.returncode})")
         return result.stdout if result.returncode == 0 else ""
 
@@ -88,11 +96,38 @@ class Watchdog:
         return {k: data[k]["data"] for k in ("state", "enabled", "reasonCode")}
 
     def restore_environment(self) -> None:
+        self.pin_portal_environment()
         current = dict(line.split("=", 1) for line in
                        self.run("systemctl", "--user", "show-environment").splitlines() if "=" in line)
         if any(current.get(k) != v for k, v in self.desktop.items()):
             self.run("dbus-update-activation-environment", "--systemd", *ENV_KEYS)
             print("Restored activation environment to the physical desktop.", flush=True)
+
+    def pin_portal_environment(self) -> None:
+        """Per-unit files take precedence over the mutable manager environment.
+
+        A nested session can overwrite the manager between our SetEnvironment
+        and RestartUnit. Pin both portals, including restarts by other clients,
+        while retaining the KDE backend's required compatibility identity.
+        """
+        directory = self.state_path.parent / "gabbee-voice-watchdog"
+        directory.mkdir(mode=0o700, exist_ok=True)
+        for name, identity in (("desktop", self.desktop["XDG_CURRENT_DESKTOP"]), ("kde", "KDE")):
+            values = dict(self.desktop, XDG_CURRENT_DESKTOP=identity, QT_QPA_PLATFORM="wayland")
+            lines = []
+            for key, value in values.items():
+                if any(c in value for c in "\n\r\0"):
+                    raise RuntimeError("Invalid desktop environment value")
+                quoted = value.replace("\\", "\\\\").replace('"', '\\"').replace("`", "\\`").replace("$", "\\$")
+                lines.append(f'{key}="{quoted}"\n')
+            content = "".join(lines)
+            path = directory / f"{name}.env"
+            if path.exists() and path.read_text() == content:
+                continue
+            temp = path.with_suffix(".tmp")
+            temp.write_text(content)
+            temp.chmod(0o600)
+            temp.replace(path)
 
     def portal_on_desktop(self, owner: str) -> bool:
         if not owner:
@@ -169,10 +204,16 @@ class Watchdog:
         if needs_rebind and time.time() - previous.get("last_repair", 0) < 30:
             return
         if needs_rebind:
+            if not self.reports.begin("dictation", {"voice_present": bool(voice),
+                    "portal_missing_or_misdirected": repair_portals, "portal_owner_changed": changed}):
+                return
             previous["last_repair"] = time.time()
             self.save_state(previous)
         if repair_portals:
-            self.run("systemctl", "--user", "reset-failed", *UNITS)
+            # reset-failed returns nonzero for an already unloaded unit. That
+            # is not a reason to skip the start that would load it again.
+            for unit in UNITS:
+                self.run("systemctl", "--user", "reset-failed", unit, check=False)
             self.run("systemctl", "--user", "restart", *UNITS, timeout=35)
             print("Restored desktop portal services.", flush=True)
         if needs_rebind:
@@ -186,7 +227,10 @@ class Watchdog:
             voice = self.owner(VOICE)
             peers = [self.owner(PORTAL), self.owner(BACKEND)]
             if not self.shortcut_session_present(voice):
-                raise RuntimeError("Dictation shortcut session is not ready; will retry after cooldown")
+                raise RuntimeError("Dictation shortcut session is not ready")
+            self.reports.finish("dictation", True, {"shortcut_session_verified": True})
+        else:
+            self.reports.healthy("dictation")
         self.save_state({"voice": voice, "peers": peers,
                          "last_repair": previous.get("last_repair", 0)})
 
@@ -194,15 +238,28 @@ class Watchdog:
 def main() -> int:
     desktop = desktop_environment()
     if desktop is None:
+        # A lingering user manager must not retain pins after physical logout.
+        directory = Path(f"/run/user/{os.getuid()}/gabbee-voice-watchdog")
+        for name in ("desktop.env", "kde.env"):
+            (directory / name).unlink(missing_ok=True)
         return 0  # No physical QindaQt login; never activate a background desktop.
+    watchdog = Watchdog(desktop)
+    result = 0
     try:
-        Watchdog(desktop).check()
+        watchdog.check()
     except (OSError, RuntimeError, ValueError, KeyError, subprocess.TimeoutExpired) as exc:
         detail = str(exc) if isinstance(exc, RuntimeError) else type(exc).__name__
         print(f"Dictation watchdog: {detail}; will retry. "
               "Provider output withheld for privacy.", flush=True)
-        return 1
-    return 0
+        watchdog.reports.fail_pending(type(exc).__name__)
+        result = 1
+    try:
+        check_desktop_services(watchdog, watchdog.reports)
+    except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired) as exc:
+        watchdog.reports.fail_pending(type(exc).__name__)
+        result = 1
+    watchdog.reports.deliver_one()
+    return result
 
 
 if __name__ == "__main__":

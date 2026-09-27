@@ -114,11 +114,23 @@ journalctl --user -u gabbee-voice-watchdog.service
 The timer starts at login and checks every 10 seconds. It finds the physical
 QindaQt session under KWin's `--drm` compositor, restores its activation
 environment if a nested session overwrote it, and repairs missing or misdirected
-KDE/desktop portals. It verifies that Gabbee owns a live shortcut portal session
+KDE/desktop portals. User unit drop-ins pin portal startup to the physical
+session using private runtime environment files, preventing a concurrent nested
+session from redirecting a portal between the environment update and restart.
+The KDE backend keeps its required KDE identity. Pins are removed when no
+unambiguous physical session is present. A missing/unloaded unit's failed
+`reset-failed` operation does not block recovery. It verifies that Gabbee owns a live shortcut portal session
 and reconnects the provider after a portal restart. It activates a missing
 provider, respects Voice's disabled switch, and defers restarts during recording,
 transcription, or delivery. No physical session (or multiple physical sessions)
-means no action. Repeated repairs have a 30-second cooldown.
+means no service activation. Repairs have a 30-second cooldown. An unsuccessful
+repair or recurrence within 60 seconds stops automatic retries for that
+component. A manual repair followed by 60 healthy seconds rearms recovery.
+
+The opt-in watcher also covers audio, clipboard, and display resident services,
+with metadata-only incident delivery to the maintenance inbox on qinda. See
+[Recovery and backup operations](docs/recovery-operations.md) for boundaries,
+restart limits, report locations, and the private GitHub backup schedule.
 
 The watcher never records, submits audio, retries failed dictation, or logs
 transcripts or credentials. A broken connection can also be repaired from the
@@ -131,6 +143,9 @@ still needs isolation to prevent other shared desktop services being disturbed.
 Installed files are copies in `~/.local/lib/gabbee/` and
 `~/.config/systemd/user/`; rerun the installer after updating this checkout.
 To stop automatic recovery: `systemctl --user disable --now gabbee-voice-watchdog.timer`.
+To remove portal pinning too, remove `90-gabbee-physical-session.conf` from each
+portal's directory under `~/.config/systemd/user/`, remove
+`$XDG_RUNTIME_DIR/gabbee-voice-watchdog/`, and run `systemctl --user daemon-reload`.
 
 The legacy environment file defaults to `~/.opencasenv/.env`; override it with `GABBEE_ENV_FILE`.
 

@@ -1,0 +1,13 @@
+[Unit]
+Description=Back up recovery reports and source to private GitHub when quiet
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 %h/.local/lib/gabbee/recovery_backup.py
+Nice=19
+IOSchedulingClass=idle
+CPUWeight=1
+CPUQuota=20%
+MemoryMax=512M
+TimeoutStartSec=15min
+UMask=0077

@@ -1,5 +1,5 @@
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import pytest
 
@@ -9,6 +9,8 @@ from gabbee.voice_watchdog import BACKEND, PORTAL, VOICE, Watchdog, desktop_envi
 class Harness(Watchdog):
     def __init__(self):
         self.events = []
+        self.reports = Mock()
+        self.reports.begin.return_value = True
         self.owners = {VOICE: ":1.1", PORTAL: ":1.2", BACKEND: ":1.3"}
         self.status = {"state": 1, "enabled": True, "reasonCode": "ok"}
         self.saved = {"voice": ":1.1", "peers": [":1.2", ":1.3"], "last_repair": 0}
@@ -183,3 +185,28 @@ def test_snapshot_drops_transcript_fields():
                       {"state": 1, "enabled": True, "reasonCode": "ok",
                        "lastText": "private", "partialText": "private"}.items()}):
         assert w.snapshot() == {"state": 1, "enabled": True, "reasonCode": "ok"}
+
+
+def test_unloaded_unit_reset_failure_does_not_prevent_restart():
+    w = Harness()
+    w.owners[PORTAL] = ""
+    original = w.run
+    def run(*args, **kwargs):
+        if "reset-failed" in args:
+            assert kwargs["check"] is False
+            return ""
+        return original(*args, **kwargs)
+    w.run = run
+    w.check()
+    assert "rebind" in w.events
+
+
+def test_pins_are_private_and_preserve_kde_identity(tmp_path):
+    w = Watchdog({"XDG_RUNTIME_DIR": str(tmp_path), "XDG_CURRENT_DESKTOP": "QindaQt",
+                  "WAYLAND_DISPLAY": "qindaqt-0", "DISPLAY": ":0"})
+    w.pin_portal_environment()
+    root = tmp_path / "gabbee-voice-watchdog"
+    assert 'XDG_CURRENT_DESKTOP="QindaQt"' in (root / "desktop.env").read_text()
+    assert 'XDG_CURRENT_DESKTOP="KDE"' in (root / "kde.env").read_text()
+    assert 'WAYLAND_DISPLAY="qindaqt-0"' in (root / "kde.env").read_text()
+    assert (root / "kde.env").stat().st_mode & 0o777 == 0o600

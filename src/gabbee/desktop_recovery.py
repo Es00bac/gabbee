@@ -1,0 +1,78 @@
+"""Opt-in recovery of resident desktop services; no compositor/session kills."""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import time
+
+try:
+    from .recovery_reports import write_json
+except ImportError:  # Standalone copy installed beside voice_watchdog.py.
+    from recovery_reports import write_json
+
+
+SERVICES = {
+    "qindaqt-audio-service.service": "org.qindaqt.Audio1",
+    "qindaqt-clipboard-host.service": "org.qindaqt.Clipboard1",
+    "qindaqt-display-service.service": "org.qindaqt.Display1",
+}
+FIELDS = ("LoadState", "ActiveState", "SubState", "Result", "NRestarts",
+          "ExecMainStatus", "InvocationID", "ExecMainStartTimestampMonotonic")
+
+
+def inspect_unit(watchdog, unit: str) -> dict:
+    raw = watchdog.run("systemctl", "--user", "show", unit,
+                       "--property=" + ",".join(FIELDS))
+    data = dict(line.split("=", 1) for line in raw.splitlines() if "=" in line)
+    return {k: data.get(k, "") for k in FIELDS}
+
+
+def check_desktop_services(watchdog, reports) -> None:
+    path = reports.root / "observations.json"
+    try:
+        observed = json.loads(path.read_text())
+    except (OSError, ValueError):
+        observed = {}
+    for unit, name in SERVICES.items():
+        try:
+            current = inspect_unit(watchdog, unit)
+            if current["LoadState"] in ("not-found", "masked", ""):
+                continue
+            previous = observed.get(unit, {})
+            owner = watchdog.owner(name)
+            # Observe systemd's own fast recovery, even if it happened between
+            # polls. No raw journals are included in maintenance reports.
+            restarts = int(current["NRestarts"] or 0)
+            if restarts > int(previous.get("NRestarts") or 0):
+                reports.report(unit, "systemd automatic restart observed",
+                               {"current": current, "previous": previous})
+            if owner:
+                reports.healthy(unit)
+            elif current["ActiveState"] not in ("activating", "deactivating"):
+                evidence = {"current": current, "previous": previous}
+                start = int(previous.get("ExecMainStartTimestampMonotonic") or 0)
+                if start:
+                    evidence["previous_uptime_seconds_approx"] = max(0, round(time.monotonic() - start / 1_000_000))
+                # A start-limit hit already means systemd exhausted its bounded
+                # attempt. Never clear it and accidentally defeat the limit.
+                if current["Result"] == "start-limit-hit":
+                    if not reports.states.get(unit, {}).get("blocked"):
+                        reports.finish(unit, False, evidence)
+                elif reports.begin(unit, evidence):
+                    try:
+                        watchdog.run("systemctl", "--user", "reset-failed", unit, check=False)
+                        watchdog.run("systemctl", "--user", "restart", unit, timeout=25)
+                        # Type=exec starts can return before the D-Bus name.
+                        for _ in range(10):
+                            if watchdog.owner(name):
+                                break
+                            time.sleep(.2)
+                        success = bool(watchdog.owner(name))
+                        reports.finish(unit, success, {"current": inspect_unit(watchdog, unit)})
+                    except (RuntimeError, OSError) as exc:
+                        reports.finish(unit, False, {"error_type": type(exc).__name__})
+            observed[unit] = current
+        except (RuntimeError, OSError, ValueError):
+            # One component's failed probe must not stop the remaining checks.
+            continue
+    write_json(path, observed)
