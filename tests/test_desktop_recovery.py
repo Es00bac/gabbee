@@ -1,0 +1,83 @@
+from unittest.mock import Mock, patch
+import subprocess
+
+from gabbee.desktop_recovery import SERVICES, check_desktop_services, check_settings_service
+from gabbee.recovery_reports import RecoveryReports
+
+
+def test_resident_coverage():
+    assert set(SERVICES.values()) == {
+        'org.qindaqt.Audio1', 'org.qindaqt.Clipboard1', 'org.qindaqt.Display1',
+        'org.qindaqt.Network1', 'org.qindaqt.Bluetooth1', 'org.qindaqt.Power1',
+        'org.freedesktop.impl.portal.desktop.qindaqt'}
+
+
+def test_healthy_residents_never_restart(tmp_path):
+    w = Mock()
+    w.owner.return_value = ':1.2'
+    with patch('gabbee.desktop_recovery.inspect_unit', return_value={
+            'LoadState': 'loaded', 'ActiveState': 'active', 'NRestarts': '0'}):
+        check_desktop_services(w, RecoveryReports(tmp_path))
+    assert w.owner.call_count == len(SERVICES)
+    w.run.assert_not_called()
+
+
+def test_one_timeout_does_not_hide_other_services(tmp_path):
+    w = Mock()
+    w.owner.return_value = ':1.2'
+    with patch('gabbee.desktop_recovery.inspect_unit', side_effect=[
+            subprocess.TimeoutExpired('systemctl', 8),
+            *[{'LoadState': 'loaded', 'NRestarts': '0'}] * (len(SERVICES) - 1)]):
+        check_desktop_services(w, RecoveryReports(tmp_path))
+    assert w.owner.call_count == len(SERVICES) - 1
+
+
+def test_missing_settings_activates_once_and_verifies_owner(tmp_path):
+    w = Mock()
+    w.owner.side_effect = ['', ':1.9']
+    r = RecoveryReports(tmp_path)
+    check_settings_service(w, r)
+    w.call.assert_called_once_with('org.freedesktop.DBus', '/org/freedesktop/DBus',
+                                  'org.freedesktop.DBus', 'StartServiceByName',
+                                  'su', 'org.qindaqt.Settings1', '0')
+    assert not r.states['org.qindaqt.Settings1']['blocked']
+    w.run.assert_not_called()
+
+
+def test_healthy_settings_never_reads_or_restarts_provider(tmp_path):
+    w = Mock()
+    w.owner.return_value = ':1.9'
+    check_settings_service(w, RecoveryReports(tmp_path))
+    w.call.assert_not_called()
+    w.run.assert_not_called()
+
+
+def test_failed_settings_activation_blocks_recurring_attempts(tmp_path):
+    w = Mock()
+    w.owner.return_value = ''
+    w.call.side_effect = RuntimeError('activation failed')
+    r = RecoveryReports(tmp_path)
+    check_settings_service(w, r)
+    check_settings_service(w, RecoveryReports(tmp_path))
+    w.call.assert_called_once()
+    assert r.states['org.qindaqt.Settings1']['blocked']
+
+
+def test_missing_start_limited_service_interrupts_healthy_minute(tmp_path):
+    r = RecoveryReports(tmp_path)
+    unit = next(iter(SERVICES))
+    r.finish(unit, False, {})
+    with patch('gabbee.recovery_reports.time.time', return_value=100):
+        r.healthy(unit)
+    w = Mock()
+    w.owner.return_value = ''
+    with patch('gabbee.desktop_recovery.SERVICES', {unit: SERVICES[unit]}), \
+         patch('gabbee.desktop_recovery.inspect_unit', return_value={
+             'LoadState': 'loaded', 'ActiveState': 'failed',
+             'Result': 'start-limit-hit', 'NRestarts': '0'}):
+        check_desktop_services(w, r)
+    assert r.states[unit]['healthy_since'] == 0
+    with patch('gabbee.recovery_reports.time.time', return_value=200):
+        r.healthy(unit)
+    assert r.states[unit]['blocked']
+    w.run.assert_not_called()

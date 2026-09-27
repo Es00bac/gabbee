@@ -102,8 +102,8 @@ The first-run wizard configures the provider credential, microphone, two shortcu
 
 ### QindaQt dictation watchdog
 
-If nested desktop tests disconnect the dictation shortcut, install the optional
-user watcher from this checkout:
+The Gentoo overlay installs this recovery facility for every user. For an
+unpackaged source install, use:
 
 ```bash
 sh scripts/install-voice-watchdog.sh
@@ -114,11 +114,11 @@ journalctl --user -u gabbee-voice-watchdog.service
 The timer starts at login and checks every 10 seconds. It finds the physical
 QindaQt session under KWin's `--drm` compositor, restores its activation
 environment if a nested session overwrote it, and repairs missing or misdirected
-KDE/desktop portals. User unit drop-ins pin portal startup to the physical
-session using private runtime environment files, preventing a concurrent nested
-session from redirecting a portal between the environment update and restart.
-The KDE backend keeps its required KDE identity. Pins are removed when no
-unambiguous physical session is present. A missing/unloaded unit's failed
+KDE/desktop portals. Units inherit the activation environment published by the
+physical session supervisor before resident services start. Private test sessions
+cannot publish it. The KDE backend keeps its required KDE identity; runtime
+pins are deliberately avoided because they can retain a previous login's bus or
+display. A missing/unloaded unit's failed
 `reset-failed` operation does not block recovery. It verifies that Gabbee owns a live shortcut portal session
 and reconnects the provider after a portal restart. It activates a missing
 provider, respects Voice's disabled switch, and defers restarts during recording,
@@ -127,7 +127,8 @@ means no service activation. Repairs have a 30-second cooldown. An unsuccessful
 repair or recurrence within 60 seconds stops automatic retries for that
 component. A manual repair followed by 60 healthy seconds rearms recovery.
 
-The opt-in watcher also covers audio, clipboard, and display resident services,
+The watcher also covers audio, clipboard, display, Wi-Fi/network, Bluetooth,
+power, the appearance portal, and missing Settings1 providers,
 with metadata-only incident delivery to the maintenance inbox on qinda. See
 [Recovery and backup operations](docs/recovery-operations.md) for boundaries,
 restart limits, report locations, and the private GitHub backup schedule.
@@ -140,12 +141,14 @@ a restart. API/network/microphone faults are not repaired by this transport
 watcher. This mitigates nested-session interference; the session supervisor
 still needs isolation to prevent other shared desktop services being disturbed.
 
-Installed files are copies in `~/.local/lib/gabbee/` and
-`~/.config/systemd/user/`; rerun the installer after updating this checkout.
-To stop automatic recovery: `systemctl --user disable --now gabbee-voice-watchdog.timer`.
-To remove portal pinning too, remove `90-gabbee-physical-session.conf` from each
-portal's directory under `~/.config/systemd/user/`, remove
-`$XDG_RUNTIME_DIR/gabbee-voice-watchdog/`, and run `systemctl --user daemon-reload`.
+The source installer copies files into `~/.local/lib/gabbee/` and
+`~/.config/systemd/user/`; rerun it after source updates. Overlay installations
+are upgraded through Portage on both machines. To stop recovery for a packaged
+installation, use `systemctl --user mask --now gabbee-voice-watchdog.timer`;
+`unmask` followed by `start` restores it. For source-only installations,
+`systemctl --user disable --now gabbee-voice-watchdog.timer` stops scheduling.
+See the migration notes in [recovery operations](docs/recovery-operations.md)
+for replacing obsolete runtime pins without overwriting unrelated user overrides.
 
 The legacy environment file defaults to `~/.opencasenv/.env`; override it with `GABBEE_ENV_FILE`.
 

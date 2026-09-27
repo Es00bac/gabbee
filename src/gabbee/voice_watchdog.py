@@ -15,10 +15,10 @@ import time
 
 try:
     from .recovery_reports import RecoveryReports
-    from .desktop_recovery import check_desktop_services
+    from .desktop_recovery import check_desktop_services, check_settings_service
 except ImportError:
     from recovery_reports import RecoveryReports
-    from desktop_recovery import check_desktop_services
+    from desktop_recovery import check_desktop_services, check_settings_service
 
 VOICE = "org.qindaqt.Voice1"
 PORTAL = "org.freedesktop.portal.Desktop"
@@ -96,38 +96,11 @@ class Watchdog:
         return {k: data[k]["data"] for k in ("state", "enabled", "reasonCode")}
 
     def restore_environment(self) -> None:
-        self.pin_portal_environment()
         current = dict(line.split("=", 1) for line in
                        self.run("systemctl", "--user", "show-environment").splitlines() if "=" in line)
         if any(current.get(k) != v for k, v in self.desktop.items()):
             self.run("dbus-update-activation-environment", "--systemd", *ENV_KEYS)
             print("Restored activation environment to the physical desktop.", flush=True)
-
-    def pin_portal_environment(self) -> None:
-        """Per-unit files take precedence over the mutable manager environment.
-
-        A nested session can overwrite the manager between our SetEnvironment
-        and RestartUnit. Pin both portals, including restarts by other clients,
-        while retaining the KDE backend's required compatibility identity.
-        """
-        directory = self.state_path.parent / "gabbee-voice-watchdog"
-        directory.mkdir(mode=0o700, exist_ok=True)
-        for name, identity in (("desktop", self.desktop["XDG_CURRENT_DESKTOP"]), ("kde", "KDE")):
-            values = dict(self.desktop, XDG_CURRENT_DESKTOP=identity, QT_QPA_PLATFORM="wayland")
-            lines = []
-            for key, value in values.items():
-                if any(c in value for c in "\n\r\0"):
-                    raise RuntimeError("Invalid desktop environment value")
-                quoted = value.replace("\\", "\\\\").replace('"', '\\"').replace("`", "\\`").replace("$", "\\$")
-                lines.append(f'{key}="{quoted}"\n')
-            content = "".join(lines)
-            path = directory / f"{name}.env"
-            if path.exists() and path.read_text() == content:
-                continue
-            temp = path.with_suffix(".tmp")
-            temp.write_text(content)
-            temp.chmod(0o600)
-            temp.replace(path)
 
     def portal_on_desktop(self, owner: str) -> bool:
         if not owner:
@@ -240,7 +213,7 @@ class Watchdog:
 def main() -> int:
     desktop = desktop_environment()
     if desktop is None:
-        # A lingering user manager must not retain pins after physical logout.
+        # Remove obsolete generated pins left by pre-manager-environment builds.
         directory = Path(f"/run/user/{os.getuid()}/gabbee-voice-watchdog")
         for name in ("desktop.env", "kde.env"):
             (directory / name).unlink(missing_ok=True)
@@ -257,6 +230,7 @@ def main() -> int:
         result = 1
     try:
         check_desktop_services(watchdog, watchdog.reports)
+        check_settings_service(watchdog, watchdog.reports)
     except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired) as exc:
         watchdog.reports.fail_pending(type(exc).__name__)
         result = 1

@@ -212,12 +212,35 @@ def test_unloaded_unit_reset_failure_does_not_prevent_restart():
     assert "rebind" in w.events
 
 
-def test_pins_are_private_and_preserve_kde_identity(tmp_path):
-    w = Watchdog({"XDG_RUNTIME_DIR": str(tmp_path), "XDG_CURRENT_DESKTOP": "QindaQt",
-                  "WAYLAND_DISPLAY": "qindaqt-0", "DISPLAY": ":0"})
-    w.pin_portal_environment()
-    root = tmp_path / "gabbee-voice-watchdog"
-    assert 'XDG_CURRENT_DESKTOP="QindaQt"' in (root / "desktop.env").read_text()
-    assert 'XDG_CURRENT_DESKTOP="KDE"' in (root / "kde.env").read_text()
-    assert 'WAYLAND_DISPLAY="qindaqt-0"' in (root / "kde.env").read_text()
-    assert (root / "kde.env").stat().st_mode & 0o777 == 0o600
+def test_new_login_replaces_manager_environment_without_runtime_pins(tmp_path):
+    first = {"XDG_RUNTIME_DIR": str(tmp_path), "XDG_CURRENT_DESKTOP": "QindaQt",
+             "WAYLAND_DISPLAY": "qindaqt-old", "DISPLAY": ":0",
+             "DBUS_SESSION_BUS_ADDRESS": "unix:path=old", "XDG_SESSION_DESKTOP": "QindaQt"}
+    current = dict(first)
+    calls = []
+    def run(*args, **kwargs):
+        calls.append(args)
+        if args[0] == "systemctl":
+            return "\n".join(f"{key}={value}" for key, value in current.items())
+        current.update(w.desktop)
+        return ""
+    w = Watchdog(first)
+    w.run = run
+    w.restore_environment()
+    assert len(calls) == 1
+    w = Watchdog(dict(first, WAYLAND_DISPLAY="qindaqt-new", DISPLAY=":1",
+                     DBUS_SESSION_BUS_ADDRESS="unix:path=new"))
+    w.run = run
+    w.restore_environment()
+    assert current == w.desktop
+    assert calls[-1][0] == 'dbus-update-activation-environment'
+    assert not (tmp_path / 'gabbee-voice-watchdog').exists()
+
+
+def test_packaged_dropins_do_not_override_new_login_environment():
+    root = Path(__file__).resolve().parents[1] / 'share/systemd/user'
+    for path in [root / 'desktop-recovery.conf',
+                 *root.glob('*.service.d/90-gabbee-physical-session.conf')]:
+        assert 'EnvironmentFile=' not in path.read_text()
+    backend = root / 'plasma-xdg-desktop-portal-kde.service.d/90-gabbee-physical-session.conf'
+    assert 'Environment=XDG_CURRENT_DESKTOP=KDE' in backend.read_text()

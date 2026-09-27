@@ -111,6 +111,14 @@ class RecoveryReports:
             del self.states[component]
             self.save()
 
+    def unhealthy(self, component: str):
+        # AGENT-GUARD: interrupted health cannot count toward the continuous
+        # minute needed to rearm a blocked component, including start-limit-hit.
+        state = self.states.get(component)
+        if state and state.get("healthy_since"):
+            state["healthy_since"] = 0
+            self.save()
+
     def fail_pending(self, error_type: str):
         for component, state in list(self.states.items()):
             if state.get("pending"):
@@ -122,10 +130,14 @@ class RecoveryReports:
             return
         path = files[0]
         try:
-            result = subprocess.run(
-                ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=3", "qinda",
-                 "python3 -c " + shlex.quote(REMOTE_WRITER)],
-                input=path.read_text(), text=True, capture_output=True, timeout=7)
+            # The maintenance hub must not require SSH authentication to
+            # itself. Use the identical stdin-only writer locally on qinda.
+            command = (["python3", "-c", REMOTE_WRITER]
+                       if socket.gethostname().split(".")[0] == "qinda" else
+                       ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=3", "qinda",
+                        "python3 -c " + shlex.quote(REMOTE_WRITER)])
+            result = subprocess.run(command, input=path.read_text(), text=True,
+                                    capture_output=True, timeout=7)
             if result.returncode:
                 return  # Keep pending through network/host outages; retry later.
         except (OSError, subprocess.TimeoutExpired):

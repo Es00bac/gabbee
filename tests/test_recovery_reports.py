@@ -80,3 +80,31 @@ def test_missing_service_recovers_once(tmp_path):
         check_desktop_services(w, r)
     assert w.run.call_count == 2
     assert not r.states["test.service"]["blocked"]
+
+
+def test_hub_delivery_is_local_and_uses_identical_private_writer(tmp_path):
+    r = RecoveryReports(tmp_path)
+    r.report('network', 'recovered', {})
+    with patch('gabbee.recovery_reports.socket.gethostname', return_value='qinda'), \
+         patch('gabbee.recovery_reports.subprocess.run', return_value=Mock(returncode=0)) as run:
+        r.deliver_one()
+    assert run.call_args.args[0][0:2] == ['python3', '-c']
+    assert not list((tmp_path / 'pending').glob('*.json'))
+    assert len(list((tmp_path / 'sent').glob('*.json'))) == 1
+
+
+def test_hub_writer_creates_report_and_inbox_in_private_home(tmp_path):
+    import os
+    import subprocess
+    from gabbee.recovery_reports import REMOTE_WRITER
+    report = {'id': 'a' * 32, 'timestamp': '2026-09-27T00:00:00Z',
+              'component': 'test', 'outcome': 'recovered'}
+    result = subprocess.run(['python3', '-c', REMOTE_WRITER],
+                            input=json.dumps(report), text=True,
+                            env=dict(os.environ, HOME=str(tmp_path)), capture_output=True)
+    assert result.returncode == 0, result.stderr
+    stored = tmp_path / '.local/state/qindaqt-recovery/reports' / ('a' * 32 + '.json')
+    assert json.loads(stored.read_text()) == report
+    assert stored.stat().st_mode & 0o777 == 0o600
+    inbox = tmp_path / 'work_SPaC3/container-wm/ops/team/messages/desktop-recovery'
+    assert len(list(inbox.glob('*.md'))) == 1

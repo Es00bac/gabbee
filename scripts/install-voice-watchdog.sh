@@ -8,7 +8,9 @@ done
 for unit in gabbee-voice-watchdog.service gabbee-voice-watchdog.timer; do
     install -Dm644 "$repo/share/systemd/user/$unit" "$HOME/.config/systemd/user/$unit"
 done
-for unit in qindaqt-audio-service.service qindaqt-clipboard-host.service qindaqt-display-service.service; do
+for unit in qindaqt-audio-service.service qindaqt-clipboard-host.service qindaqt-display-service.service \
+    qindaqt-network-service.service qindaqt-bluetooth-service.service \
+    qindaqt-power-service.service xdg-desktop-portal-qindaqt.service; do
     install -Dm644 "$repo/share/systemd/user/desktop-recovery.conf" \
         "$HOME/.config/systemd/user/$unit.d/90-gabbee-recovery.conf"
 done

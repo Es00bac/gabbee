@@ -4,8 +4,14 @@ See [installation](../README.md#qindaqt-dictation-watchdog).
 
 ## Bounded recovery
 
-The watcher monitors dictation plus Audio1, Clipboard1, and Display1. It repairs
-a missing resident service and verifies its D-Bus owner. Failed recovery or
+The watcher monitors dictation plus Audio1, Clipboard1, Display1, Network1,
+Bluetooth1, Power1, and the QindaQt appearance portal. It repairs a missing
+resident service and verifies its D-Bus owner. Settings1 (including appearance
+preferences) is D-Bus activated without a systemd unit: a missing owner triggers
+one `StartServiceByName`, followed by owner verification. Healthy owners are
+never restarted and no settings, credentials, or clipboard values are read.
+This detects missing owners and systemd restarts; it does not diagnose a hung
+owner or repair a malfunctioning kernel, NetworkManager, or BlueZ daemon. Failed recovery or
 recurrence within 60 seconds blocks further attempts. systemd is limited to two
 starts per minute; the watcher never clears `start-limit-hit` to defeat it.
 After manual repair, 60 continuous healthy seconds rearm that component.
@@ -23,18 +29,32 @@ recognition failures are not automatically fixed. Dictation restarts are deferre
 during recording, transcription, and delivery. Failed recovery audio stays on
 disk; a provider restart clears its in-memory Retry/Undo history.
 
-User drop-ins pin portals and these three resident services to the physical
-desktop. To remove pinning, remove `90-gabbee-physical-session.conf` from the two
-portal unit directories, `90-gabbee-recovery.conf` from the three resident unit
-directories under `~/.config/systemd/user/`, remove
-`$XDG_RUNTIME_DIR/gabbee-voice-watchdog/`, and reload the user manager.
+The physical QindaQt supervisor publishes activation variables to the user
+manager before starting resident services; private supervisors cannot change
+that environment. The watcher restores that same physical environment before
+repair. Drop-ins inherit it rather than pinning runtime files: stale files from
+an earlier login would override the new session's display/bus and break login.
+The KDE portal alone retains its static `XDG_CURRENT_DESKTOP=KDE` compatibility
+identity. Update both hosts through the overlay, including drop-ins and a user
+manager reload. When migrating a prior source-script install, replace only its
+known `90-gabbee-physical-session.conf` and `90-gabbee-recovery.conf` files after
+checking for local edits; unrelated user overrides must remain untouched.
+Remove obsolete `$XDG_RUNTIME_DIR/gabbee-voice-watchdog/{desktop,kde}.env` files.
+
+The packaged timer is linked under `/usr/lib/systemd/user/timers.target.wants`
+for every user. `systemctl --user is-enabled` may say disabled even with this
+vendor link; inspect the timer's dependency and active state as well. The source
+installer remains available for unpackaged installations. The settings GUI,
+compositor, notification host, and shell remain outside this watcher's restart
+scope; the session supervisor separately owns shell/optional-child recovery.
 
 ## Maintenance incidents
 
 Failures, approximate prior uptime, exit status, restart counts, and repair
 results are queued under `~/.local/state/qindaqt-recovery/`. No raw journal
 messages, environment values, credentials, recordings, clipboard contents, or
-transcripts are collected. If qinda is unavailable, delivery waits locally.
+transcripts are collected. If qinda is unavailable, delivery waits locally. On qinda itself, the identical
+metadata-only inbox writer runs locally; loopback SSH credentials are unnecessary.
 
 - Master archive: `qinda:~/.local/state/qindaqt-recovery/reports/`.
 - Agent inbox: `qinda:~/work_SPaC3/container-wm/ops/team/messages/desktop-recovery/`.

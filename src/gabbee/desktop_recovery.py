@@ -1,9 +1,10 @@
-"""Opt-in recovery of resident desktop services; no compositor/session kills."""
+"""Bounded recovery of resident desktop services; no compositor/session kills."""
 from __future__ import annotations
 
 import json
 from pathlib import Path
 import time
+import subprocess
 
 try:
     from .recovery_reports import write_json
@@ -15,6 +16,10 @@ SERVICES = {
     "qindaqt-audio-service.service": "org.qindaqt.Audio1",
     "qindaqt-clipboard-host.service": "org.qindaqt.Clipboard1",
     "qindaqt-display-service.service": "org.qindaqt.Display1",
+    "qindaqt-network-service.service": "org.qindaqt.Network1",
+    "qindaqt-bluetooth-service.service": "org.qindaqt.Bluetooth1",
+    "qindaqt-power-service.service": "org.qindaqt.Power1",
+    "xdg-desktop-portal-qindaqt.service": "org.freedesktop.impl.portal.desktop.qindaqt",
 }
 FIELDS = ("LoadState", "ActiveState", "SubState", "Result", "NRestarts",
           "ExecMainStatus", "InvocationID", "ExecMainStartTimestampMonotonic")
@@ -40,6 +45,8 @@ def check_desktop_services(watchdog, reports) -> None:
                 continue
             previous = observed.get(unit, {})
             owner = watchdog.owner(name)
+            if not owner:
+                reports.unhealthy(unit)
             # Observe systemd's own fast recovery, even if it happened between
             # polls. No raw journals are included in maintenance reports.
             restarts = int(current["NRestarts"] or 0)
@@ -69,10 +76,31 @@ def check_desktop_services(watchdog, reports) -> None:
                             time.sleep(.2)
                         success = bool(watchdog.owner(name))
                         reports.finish(unit, success, {"current": inspect_unit(watchdog, unit)})
-                    except (RuntimeError, OSError) as exc:
+                    except (RuntimeError, OSError, subprocess.TimeoutExpired) as exc:
                         reports.finish(unit, False, {"error_type": type(exc).__name__})
             observed[unit] = current
-        except (RuntimeError, OSError, ValueError):
+        except (RuntimeError, OSError, ValueError, subprocess.TimeoutExpired):
             # One component's failed probe must not stop the remaining checks.
             continue
     write_json(path, observed)
+
+
+def check_settings_service(watchdog, reports) -> None:
+    """Settings1 uses D-Bus activation, not a systemd unit or a GUI process.
+
+    Never restart a live owner or read settings content. Reacquiring the name
+    lets existing typed clients rebuild their snapshots without replaying edits.
+    """
+    name = "org.qindaqt.Settings1"
+    if watchdog.owner(name):
+        reports.healthy(name)
+        return
+    reports.unhealthy(name)
+    if not reports.begin(name, {"owner_present": False}):
+        return
+    try:
+        watchdog.call("org.freedesktop.DBus", "/org/freedesktop/DBus",
+                      "org.freedesktop.DBus", "StartServiceByName", "su", name, "0")
+        reports.finish(name, bool(watchdog.owner(name)), {})
+    except (RuntimeError, OSError, ValueError, subprocess.TimeoutExpired) as exc:
+        reports.finish(name, False, {"error_type": type(exc).__name__})
