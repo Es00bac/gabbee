@@ -43,12 +43,29 @@ delivery retries idempotent. Reports survive reboot and are kept on both hosts.
 
 Run `sh scripts/install-recovery-backup.sh` from the master Gabbee checkout on
 qinda. The user timer checks every 15 minutes, targeting 12 hours since the last
-successful upload. It archives reports and full committed Gabbee branch history
+successful upload. It archives reports and all committed branches and tags from
+every canonical `~/git/Qinda*.git` hub, plus the older component names
+`container-wm`, `gabbee`, `qinda-patrol`, `screensaver-suite`, and `circuit-reef`,
 in the private **Es00bac/QindaRecoveryBackup** repository. Local master history
 lives in `~/git/QindaRecoveryBackup.git` and `~/work_SPaC3/QindaRecoveryBackup`.
-Source branches use `sources/gabbee/*`; no force pushes, deletions, or changes
-to source remotes occur. Uncommitted source edits, credentials, recordings, and
-unrelated repositories are outside this backup's scope.
+The backup repository itself is excluded from source discovery to prevent a
+recursive backup. New Qinda-named master hubs are discovered automatically.
+
+Immutable tags `qinda-snapshots/<repository>/<object-id>` retain each unique
+branch tip and annotated tag object. `source-manifests/<repository>.json` maps
+original branch/tag names to their backed-up IDs. Manifest Git history retains
+prior mappings. Previously uploaded objects survive source rebases and deletions;
+no force pushes, deletions, or changes to source remotes occur. A failed source
+upload does not block the other repositories. Per-repository receipts resume
+interrupted cycles without retransferring completed snapshots, and the 12-hour
+success stamp advances only when every source and the report archive succeed.
+The old `sources/gabbee/*` backup branches remain available.
+
+To restore, clone the private backup and create the original branches/tags from
+the IDs in the chosen historical manifest using `git update-ref`. Commits and
+their reachable Git objects are preserved. This covers committed master-hub
+history, not uncommitted working-tree edits, unpushed worktree commits, external
+Git LFS payloads, credentials, recordings, or unrelated repositories.
 
 A 30-second observation window must stay below 20% CPU and 128 KiB/s combined
 traffic on physical network interfaces. Known games, media players/recorders,

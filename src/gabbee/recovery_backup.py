@@ -13,8 +13,10 @@ import urllib.request
 
 try:
     from .backup_activity import counters, foreground_activity, quiet_window, rates
+    from .backup_sources import backup_sources, discover_sources, scope_key, save_receipt
 except ImportError:
     from backup_activity import counters, foreground_activity, quiet_window, rates
+    from backup_sources import backup_sources, discover_sources, scope_key, save_receipt
 
 REPOSITORY = "Es00bac/QindaRecoveryBackup"
 URL = "https://github.com/" + REPOSITORY + ".git"
@@ -73,7 +75,7 @@ def verify_private():
             raise RuntimeError("Backup repository must remain private")
 
 
-def prepare():
+def prepare(sources=None):
     if not HUB.exists():
         git("init", "--bare", "--initial-branch=main", HUB)
     if not CHECKOUT.exists():
@@ -82,7 +84,10 @@ def prepare():
     (CHECKOUT / "reports").mkdir(exist_ok=True)
     (CHECKOUT / "README.md").write_text(
         "# Private Qinda recovery backup\n\nMaster: qinda. Reports are metadata-only.\n"
-        "Complete committed Gabbee source history is in branches sources/gabbee/*.\n"
+        "All canonical Qinda project hubs are backed up, including legacy-named components.\n"
+        "Immutable tags qinda-snapshots/<repository>/<object-id> retain committed branch/tag history.\n"
+        "source-manifests/ maps original refs to their backed-up object IDs.\n"
+        "Earlier Gabbee backup branches sources/gabbee/* are retained.\n"
         "Timer targets 12 hours, defers while busy, and retries every 15 minutes.\n"
         "Uncommitted source working trees, credentials, recordings, and clipboard contents are excluded.\n")
     for path in (ROOT / "reports").glob("*.json"):
@@ -90,7 +95,12 @@ def prepare():
         if set(data) != {"id", "timestamp", "host", "component", "outcome", "evidence", "policy"}:
             raise RuntimeError("Unknown incident schema; refusing upload")
         shutil.copyfile(path, CHECKOUT / "reports" / path.name)
-    git("add", "README.md", "reports", cwd=CHECKOUT)
+    manifests = CHECKOUT / "source-manifests"
+    manifests.mkdir(exist_ok=True)
+    for receipt in (ROOT / "source-receipts").glob("*.json"):
+        shutil.copyfile(receipt, manifests / receipt.name)
+    (CHECKOUT / "scope.json").write_text(json.dumps(scope_key(sources or discover_sources()), indent=2) + "\n")
+    git("add", "README.md", "reports", "source-manifests", "scope.json", cwd=CHECKOUT)
     if git("diff", "--cached", "--name-only", cwd=CHECKOUT):
         git("-c", "user.name=Qinda Recovery", "-c", "user.email=recovery@qinda.local",
             "commit", "-m", "Archive desktop recovery incidents", cwd=CHECKOUT)
@@ -105,18 +115,28 @@ def main():
         except BlockingIOError:
             return 0
         stamp = ROOT / "github-last-success"
-        if stamp.exists() and time.time() - stamp.stat().st_mtime < 12 * 3600:
+        sources = discover_sources()
+        if not sources:
+            print("Backup incomplete: no canonical Qinda repositories found.", flush=True)
+            return 1
+        scope_path = ROOT / "github-last-scope.json"
+        try:
+            previous_scope = json.loads(scope_path.read_text())
+        except (OSError, ValueError):
+            previous_scope = {}
+        if previous_scope == scope_key(sources) and stamp.exists() and time.time() - stamp.stat().st_mtime < 12 * 3600:
             return 0
         try:
             reason = quiet_window()
             if reason:
                 raise Deferred(reason)
-            prepare()  # Always preserve master data locally before network work.
             verify_private()
+            failures = backup_sources(git, sources, ROOT, URL, quiet_window, Deferred)
+            prepare(sources)
             git("push", URL, "main", cwd=CHECKOUT, network=True)
-            # No force, deletion, or changes to source repository configuration.
-            git("--git-dir=" + str(Path.home() / "git/gabbee.git"), "push", URL,
-                "refs/heads/*:refs/heads/sources/gabbee/*", network=True)
+            if failures:
+                raise RuntimeError("Some source repositories remain incomplete")
+            save_receipt(scope_path, scope_key(sources))
             stamp.touch(mode=0o600)
             print("Private GitHub backup completed.", flush=True)
         except Deferred as exc:
