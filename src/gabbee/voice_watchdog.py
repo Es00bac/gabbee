@@ -204,8 +204,10 @@ class Watchdog:
         if needs_rebind and time.time() - previous.get("last_repair", 0) < 30:
             return
         if needs_rebind:
+            generation = "|".join(peers) if voice and changed and not repair_portals else None
             if not self.reports.begin("dictation", {"voice_present": bool(voice),
-                    "portal_missing_or_misdirected": repair_portals, "portal_owner_changed": changed}):
+                    "portal_missing_or_misdirected": repair_portals, "portal_owner_changed": changed},
+                    dependency_generation=generation):
                 return
             previous["last_repair"] = time.time()
             self.save_state(previous)

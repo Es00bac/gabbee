@@ -24,6 +24,16 @@ def test_failed_repair_stays_blocked_across_reboot(tmp_path):
     assert not RecoveryReports(tmp_path).begin("audio", {})
 
 
+def test_replaced_dependency_allows_one_reconnect_without_disabling_crash_limit(tmp_path):
+    r = RecoveryReports(tmp_path)
+    r.finish("dictation", False, {})
+    assert r.begin("dictation", {}, dependency_generation=":1.2|:1.3")
+    r.finish("dictation", False, {})
+    assert not r.begin("dictation", {}, dependency_generation=":1.2|:1.3")
+    assert not r.begin("dictation", {})
+    assert r.begin("dictation", {}, dependency_generation=":1.4|:1.5")
+
+
 def test_manual_recovery_rearms_after_healthy_minute(tmp_path):
     r = RecoveryReports(tmp_path)
     r.finish("audio", False, {})

@@ -9,6 +9,11 @@ a missing resident service and verifies its D-Bus owner. Failed recovery or
 recurrence within 60 seconds blocks further attempts. systemd is limited to two
 starts per minute; the watcher never clears `start-limit-hit` to defeat it.
 After manual repair, 60 continuous healthy seconds rearm that component.
+If Gabbee is still alive and its portal dependencies have been replaced with
+healthy new owners, one reconnect is allowed for that exact owner pair. This is
+a new dependency-loss incident, not a repeat provider crash. Failed reconnects
+against the same owner pair remain blocked; a missing/crashed provider never
+bypasses its crash limit through this rule.
 Stop the watchdog timer before intentionally stopping a monitored resident
 service: this opt-in policy treats its absence as a fault.
 

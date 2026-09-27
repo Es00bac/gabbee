@@ -67,8 +67,14 @@ class RecoveryReports:
         write_json(self.root / "pending" / (report["id"] + ".json"), report)
         print(f"Queued maintenance incident: {component}: {outcome}", flush=True)
 
-    def begin(self, component: str, evidence: dict) -> bool:
+    def begin(self, component: str, evidence: dict, *, dependency_generation: str | None = None) -> bool:
         state = self.states.setdefault(component, {})
+        # A live provider losing a replaced dependency is a new transport
+        # incident, not another crash of that provider. Permit one reconnect
+        # for this exact dependency generation; never retry it indefinitely.
+        if dependency_generation and dependency_generation != state.get("dependency_generation"):
+            state.update(dependency_generation=dependency_generation, blocked=False,
+                         attempt_at=0, pending=False, healthy_since=0)
         if state.get("blocked"):
             if state.get("healthy_since"):
                 state["healthy_since"] = 0

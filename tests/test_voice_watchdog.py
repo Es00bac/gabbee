@@ -116,6 +116,17 @@ def test_replaced_backend_rebinds_even_with_existing_frontend_session():
     w.owners[BACKEND] = ":1.4"
     w.check()
     assert w.events == ["environment", "rebind"]
+    assert w.reports.begin.call_args.kwargs["dependency_generation"] == ":1.2|:1.4"
+
+
+def test_missing_provider_does_not_bypass_crash_limit_as_dependency_restart():
+    w = Harness()
+    w.owners[VOICE] = ""
+    w.owners[BACKEND] = ":1.4"
+    w.reports.begin.return_value = False
+    w.check()
+    assert w.events == ["environment"]
+    assert w.reports.begin.call_args.kwargs["dependency_generation"] is None
 
 
 def test_missing_provider_is_activated():
