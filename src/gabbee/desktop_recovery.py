@@ -51,6 +51,9 @@ def check_desktop_services(watchdog, reports) -> None:
             # polls. No raw journals are included in maintenance reports.
             restarts = int(current["NRestarts"] or 0)
             if restarts > int(previous.get("NRestarts") or 0):
+                # A recovered owner does not erase the interruption between
+                # polls; the next continuous-health minute starts here.
+                reports.unhealthy(unit)
                 reports.report(unit, "systemd automatic restart observed",
                                {"current": current, "previous": previous})
             if owner:

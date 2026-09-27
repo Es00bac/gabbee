@@ -1,5 +1,6 @@
 from unittest.mock import Mock, patch
 import subprocess
+import json
 
 from gabbee.desktop_recovery import SERVICES, check_desktop_services, check_settings_service
 from gabbee.recovery_reports import RecoveryReports
@@ -80,4 +81,29 @@ def test_missing_start_limited_service_interrupts_healthy_minute(tmp_path):
     with patch('gabbee.recovery_reports.time.time', return_value=200):
         r.healthy(unit)
     assert r.states[unit]['blocked']
+    w.run.assert_not_called()
+
+
+def test_restart_between_polls_restarts_continuous_health_window(tmp_path):
+    r = RecoveryReports(tmp_path)
+    unit = next(iter(SERVICES))
+    r.finish(unit, False, {})
+    with patch('gabbee.recovery_reports.time.time', return_value=100):
+        r.healthy(unit)
+    (tmp_path / 'observations.json').write_text(json.dumps({unit: {'NRestarts': '0'}}))
+    w = Mock()
+    w.owner.return_value = ':1.9'
+    with patch('gabbee.desktop_recovery.SERVICES', {unit: SERVICES[unit]}), \
+         patch('gabbee.desktop_recovery.inspect_unit', return_value={
+             'LoadState': 'loaded', 'ActiveState': 'active', 'NRestarts': '1'}), \
+         patch('gabbee.recovery_reports.time.time', return_value=161):
+        check_desktop_services(w, r)
+    assert r.states[unit]['blocked']
+    assert r.states[unit]['healthy_since'] == 161
+    with patch('gabbee.recovery_reports.time.time', return_value=220):
+        r.healthy(unit)
+    assert r.states[unit]['blocked']
+    with patch('gabbee.recovery_reports.time.time', return_value=221):
+        r.healthy(unit)
+    assert unit not in r.states
     w.run.assert_not_called()
