@@ -12,6 +12,7 @@ The primary runtime is:
 4. Commit once on release; use Scribe v2 batch recovery if realtime fails, and Whisper on this computer if batch recovery fails too (never for a "nobody spoke" answer). The local model starts loading as soon as the realtime connection fails.
 5. Parse semantic numbers/entities and spoken layout using captured surrounding text and the selected schema-v3 app profile.
 6. Deliver once through verified IBus, AT-SPI, restored clipboard paste, or `dotool`, retaining failed audio and deleting successful audio.
+7. For the separate command shortcut in QindaQt, capture a native window-management context on the same session-bus connection that owns Voice1, parse semantic operations, and send one versioned JSON request. A recognized unsupported or refused request is displayed and never falls through to text delivery or simulated keys.
 
 Normal dictation never enters command dispatch. The separate command shortcut resolves only exact compiled patterns or the deterministic built-in grammar.
 
@@ -44,7 +45,7 @@ Normal dictation never enters command dispatch. The separate command shortcut re
 
 ## Verification state
 
-The repository’s complete pytest suite covers legacy behavior plus semantic formatting, realtime events and recovery, entity offsets, typed patterns, v1/v2-to-v3 migration, forbidden actions, profile selection, delivery order, focus changes, clipboard restoration, AT-SPI/pointer preference, KWin data, recursive grids, macro failure/cancellation, WAV recovery, and diagnostics privacy.
+The repository’s complete pytest suite covers legacy behavior plus semantic formatting, realtime events and recovery, entity offsets, typed patterns, v1/v2-to-v3 migration, forbidden actions, profile selection, delivery order, focus changes, clipboard restoration, AT-SPI/pointer preference, KWin data, recursive grids, macro failure/cancellation, WAV recovery, and diagnostics privacy. Native window-command parser/controller coverage is in `tests/test_window_commands.py`; same-connection private-bus coverage is in `tests/test_window_management_client.py`.
 
 Use:
 

@@ -48,7 +48,7 @@ version one point two point three
 → version 1.2.3
 ```
 
-Desktop commands include “switch to Firefox,” “next Firefox window,” “previous app,” “open Kate,” “click Save,” “focus Search,” “scroll down three,” and “show numbers.”
+Desktop commands include “switch to Firefox,” “next Firefox window,” “previous app,” “open Kate,” “click Save,” “focus Search,” “scroll down three,” and “show numbers.” In a QindaQt session, the command shortcut also supports native semantic window operations such as maximizing a named window, placing a window in a half or quadrant, changing a split ratio, and renaming or coloring a container. Those requests use a one-use foreground capture and follow only operations the broker advertises; a recognized refusal is shown as status and never typed. See [Native QindaQt window commands](docs/native-window-management.md).
 
 ## Metered ElevenLabs options
 
@@ -211,6 +211,7 @@ Advanced vocabulary, commands, macros, reusable templates, behavior, and profile
 - `gabbee.output`: focus-aware text delivery router.
 - `gabbee.desktop` / `gabbee.desktop_actions`: replaceable window, accessibility, and pointer backends.
 - `gabbee.macro_runtime` / `gabbee.command_patterns`: typed patterns and cancellable desktop-only actions.
+- `gabbee.window_commands` / `gabbee.window_management_client`: composable semantic requests and the authenticated native QindaQt broker transport.
 - `gabbee.ui`: floating bar, numbered overlay, first-run wizard, settings, diagnostics, and Command Studio.
 - `gabbee.ibus_engine`: focused commit and preedit bridge.
 

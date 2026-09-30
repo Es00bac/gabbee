@@ -58,6 +58,7 @@ from .text_processor import TextProcessor
 from .ui.target_overlay import NumberedTargetOverlay, RecursiveScreenGrid
 from .ui.sounds import NullFeedbackSounds
 from .utterance_queue import UtteranceJob, group_dictation_chains
+from .window_command_session import WindowCommandSession
 
 
 class RecorderProtocol(Protocol):
@@ -278,6 +279,12 @@ class GabbeeController:
         self._current_profile_name = ""
         self._current_keyterms: tuple[str, ...] = ()
         self._current_entity_detection: tuple[str, ...] = ()
+        self.window_command_session = WindowCommandSession(
+            lambda message, failed: self._window_command_feedback(message, failed=failed)
+        )
+        self._current_window_command_context_id = ""
+        self._current_window_command_capabilities: tuple[str, ...] = ()
+        self._current_window_command_status = ""
         self._stream_errors: dict[int, Exception] = {}
         self._failed_chain: list[UtteranceJob] = []
         self._delivered_sequences: set[int] = set()
@@ -399,10 +406,15 @@ class GabbeeController:
         self.input_enabled = enabled
         self._notify()
 
-    def start(self, *, command_mode: bool = False) -> None:
+    def start(
+        self, *, command_mode: bool = False, window_command_context_id: str = "",
+        window_command_capabilities: tuple[str, ...] = (), window_command_status: str = "",
+    ) -> None:
         if self._shutting_down:
             return
         if not self.input_enabled:
+            if window_command_context_id:
+                self.window_command_session.cancel_current()
             return
         if command_mode and self.macro_runner.is_running:
             self.macro_runner.cancel()
@@ -430,6 +442,10 @@ class GabbeeController:
             self.macro_progress = ""
             self.delivery_method = ""
             self.provider_status = "connecting" if self._can_stream() else "ready"
+            self.error_message = window_command_status[:512]
+            self._current_window_command_context_id = window_command_context_id
+            self._current_window_command_capabilities = tuple(window_command_capabilities)
+            self._current_window_command_status = window_command_status[:512]
 
         self._notify()
 
@@ -478,6 +494,9 @@ class GabbeeController:
                 self._current_sequence = 0
                 self._current_recording_path = None
                 self._current_target = None
+                self._current_window_command_context_id = ""
+                self._current_window_command_capabilities = ()
+                self._current_window_command_status = ""
                 self._command_mode = False
                 self.state = ControllerState.ERROR
                 self.error_message = str(exc)
@@ -486,6 +505,8 @@ class GabbeeController:
                 success=False,
                 failure_category=type(exc).__name__,
             )
+            if window_command_context_id:
+                self.window_command_session.cancel_current()
             self.sounds.error()
             self._notify()
             return
@@ -493,7 +514,7 @@ class GabbeeController:
             self._current_session = None
             self.last_text = ""
             self.state = ControllerState.RECORDING
-            self.error_message = ""
+            self.error_message = window_command_status[:512]
             self.provider_status = "realtime connecting" if streaming else "ready"
         self._diagnose("recording_start", success=True, detail="command" if command_mode else "dictation")
         self.sounds.start(command_mode)
@@ -575,10 +596,43 @@ class GabbeeController:
             and callable(getattr(self.transcriber, "open_session", None))
         )
 
+    def set_window_management_client(self, client) -> None:
+        """Attach the broker client that shares the live Voice1 bus connection."""
+        self.window_command_session.set_client(client)
+
+    def set_window_application_catalog(self, applications: dict[str, str]) -> None:
+        """Inject spoken application names mapped to installed desktop entry IDs."""
+        self.window_command_session.set_application_catalog(applications)
+
     def start_command(self) -> None:
-        self.start(command_mode=True)
+        if self._shutting_down:
+            return
+        if self.macro_runner.is_running:
+            self.start(command_mode=True)
+            return
+        if self.recorder.is_recording:
+            self.error_message = "Finish or cancel the current capture before starting another command."[:512]
+            self._notify()
+            return
+        self.provider_status = "capturing current window"
+        self._notify()
+        self.window_command_session.begin(
+            lambda context_id, capabilities, message: self.start(
+                command_mode=True,
+                window_command_context_id=context_id,
+                window_command_capabilities=capabilities,
+                window_command_status=message,
+            )
+            if self.input_enabled and not self._shutting_down
+            else self.window_command_session.cancel_current()
+        )
 
     def stop(self) -> None:
+        if self.window_command_session.abort_pending():
+            self.provider_status = "ready"
+            self.error_message = "Command capture was cancelled before listening started."[:512]
+            self._notify()
+            return
         with self._lock:
             if not self.recorder.is_recording:
                 return
@@ -590,6 +644,9 @@ class GabbeeController:
             profile_name = self._current_profile_name
             keyterms = self._current_keyterms
             entities = self._current_entity_detection
+            window_context_id = self._current_window_command_context_id
+            window_capabilities = self._current_window_command_capabilities
+            window_command_status = self._current_window_command_status
 
         try:
             audio_path = self.recorder.stop()
@@ -631,6 +688,9 @@ class GabbeeController:
             self._current_recording_path = None
             self._current_session = None
             self._current_target = None
+            self._current_window_command_context_id = ""
+            self._current_window_command_capabilities = ()
+            self._current_window_command_status = ""
             self.partial_text = ""
             self._pending_jobs.append(
                 UtteranceJob(
@@ -643,6 +703,9 @@ class GabbeeController:
                     realtime_session=session,
                     keyterms=keyterms,
                     entity_detection=entities,
+                    window_command_context_id=window_context_id,
+                    window_command_capabilities=window_capabilities,
+                    window_command_status=window_command_status,
                 )
             )
             self.state = ControllerState.TRANSCRIBING
@@ -665,6 +728,8 @@ class GabbeeController:
             self.start()
 
     def cancel(self) -> None:
+        self.window_command_session.abort_pending()
+        self.window_command_session.cancel_current()
         self.target_overlay.hide()
         self._screen_grid = None
         self._numbered_windows = {}
@@ -696,6 +761,9 @@ class GabbeeController:
                 self._current_recording_path = None
                 self._current_session = None
                 self._current_target = None
+                self._current_window_command_context_id = ""
+                self._current_window_command_capabilities = ()
+                self._current_window_command_status = ""
                 self.partial_text = ""
                 self.state = ControllerState.IDLE if not self._pending_jobs else ControllerState.TRANSCRIBING
                 self.error_message = ""
@@ -829,7 +897,7 @@ class GabbeeController:
             entity_spans=entity_spans,
         )
 
-        if command_mode and self._dispatch_command(raw_text, context):
+        if command_mode and self._dispatch_command(raw_text, context, chain[0]):
             display_text = raw_text
             delivery_method = "desktop-action"
         else:
@@ -1015,10 +1083,11 @@ class GabbeeController:
             offset += len(part)
         return " ".join(parts), entities
 
-    def _dispatch_command(self, text: str, context: ProcessingContext) -> bool:
+    def _dispatch_command(self, text: str, context: ProcessingContext, job: UtteranceJob) -> bool:
         try:
             resolved = self.command_dispatcher.resolve(text, context.profile_name)
         except AmbiguousCommandError as exc:
+            self.window_command_session.retire(job.window_command_context_id)
             raise RuntimeError(f"Ambiguous command: {len(exc.matches)} saved patterns match; choose one.") from exc
         active_profile = self.profile_manager.by_name(context.profile_name) if context.profile_name else None
         if resolved is not None:
@@ -1032,6 +1101,7 @@ class GabbeeController:
             if not available:
                 resolved = None
         if resolved is not None:
+            self.window_command_session.retire(job.window_command_context_id)
             with self._lock:
                 self.state = ControllerState.RUNNING_MACRO
             result = self.command_dispatcher.dispatch(text, context.profile_name)
@@ -1039,6 +1109,10 @@ class GabbeeController:
                 raise RuntimeError(result.detail or "Macro failed.")
             return True
 
+        native = self.window_command_session.dispatch(text, job)
+        if native is not None:
+            return True
+        self.window_command_session.retire(job.window_command_context_id)
         builtin = self.builtin_desktop_commands.parse(text)
         if builtin is None:
             return False
@@ -1073,6 +1147,12 @@ class GabbeeController:
                 return True
             raise RuntimeError(result.detail or "Desktop command failed.")
         return True
+
+    def _window_command_feedback(self, message: str, *, failed: bool) -> None:
+        with self._lock:
+            self.macro_progress = message[:512]
+            self.error_message = message[:512] if failed else ""
+        self._notify()
 
     def _show_numbers(self, app: AppContext | None) -> None:
         if self.desktop_executor is None:

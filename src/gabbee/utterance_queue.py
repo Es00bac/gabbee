@@ -19,6 +19,9 @@ class UtteranceJob:
     realtime_session: Any = field(default=None, compare=False, repr=False)
     keyterms: tuple[str, ...] = ()
     entity_detection: tuple[str, ...] = ()
+    window_command_context_id: str = ""
+    window_command_capabilities: tuple[str, ...] = ()
+    window_command_status: str = ""
 
 
 def group_dictation_chains(
