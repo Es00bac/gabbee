@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 import sys
+import time
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
@@ -10,7 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 import os
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PyQt6.QtCore import QByteArray, QEventLoop, QObject, QTimer, pyqtClassInfo, pyqtSlot
+from PyQt6.QtCore import QByteArray, QEventLoop, QObject, QTimer, pyqtClassInfo, pyqtSignal, pyqtSlot
 from PyQt6.QtWidgets import QApplication
 from PyQt6.QtDBus import QDBusConnection
 from gabbee.window_management_client import (
@@ -22,15 +23,23 @@ from gabbee.window_management_client import (
 class _Endpoint(QObject):
     """Private-bus protocol endpoint used to test the live QtDBus client."""
 
+    begin_entered = pyqtSignal()
+
     def __init__(self) -> None:
         super().__init__()
         self.begins = 0
         self.executes: list[tuple[str, dict]] = []
         self.cancels: list[str] = []
+        self.hold_begin = False
 
     @pyqtSlot(result=QByteArray)
     def BeginCommand(self) -> QByteArray:
         self.begins += 1
+        if self.hold_begin:
+            self.begin_entered.emit()
+            loop = QEventLoop()
+            QTimer.singleShot(150, loop.quit)
+            loop.exec()
         result = {"version": 1, "status": "accepted", "contextId": f"ctx-{self.begins}", "capabilities": ["focus", "maximize"]}
         return QByteArray(json.dumps(result).encode())
 
@@ -81,6 +90,14 @@ class WindowManagementClientBusTests(unittest.TestCase):
         self.assertTrue(result, "D-Bus request did not complete")
         return result[0]
 
+    def _spin_until(self, predicate, timeout: float = 1.5) -> bool:
+        deadline = time.monotonic() + timeout
+        while not predicate() and time.monotonic() < deadline:
+            loop = QEventLoop()
+            QTimer.singleShot(10, loop.quit)
+            loop.exec()
+        return predicate()
+
     def test_begin_execute_uses_voice_owner_and_sends_typed_payload_once(self) -> None:
         capture = self._await(self.client.begin)
         self.assertEqual(capture["contextId"], "ctx-1")
@@ -109,14 +126,9 @@ class WindowManagementClientBusTests(unittest.TestCase):
         lost: list[str] = []
         self.client.owner_lost.connect(lost.append)
         self.voice.unregisterService(VOICE_SERVICE)
-        loop = QEventLoop()
-        timer = QTimer()
-        timer.setSingleShot(True)
-        timer.timeout.connect(loop.quit)
-        timer.start(500)
-        loop.exec()
+        self.assertTrue(self._spin_until(lambda: bool(lost)))
         self.assertEqual(self.client.context_id, "")
-        self.assertTrue(lost)
+        self.assertEqual(self.client.capabilities, frozenset())
 
     def test_non_voice_unique_connection_is_denied_before_begin(self) -> None:
         stranger = QDBusConnection.connectToBus(QDBusConnection.BusType.SessionBus, "gabbee-window-test-stranger")
@@ -128,3 +140,91 @@ class WindowManagementClientBusTests(unittest.TestCase):
         finally:
             client.close()
             QDBusConnection.disconnectFromBus("gabbee-window-test-stranger")
+
+    def test_close_settles_held_begin_once_and_cancels_its_late_capture(self) -> None:
+        self.endpoint.hold_begin = True
+        results: list[dict] = []
+        self.endpoint.begin_entered.connect(self.client.close)
+        self.client.begin(results.append)
+        self.assertTrue(self._spin_until(lambda: bool(results)))
+        self.assertEqual(len(results), 1)
+        self.assertEqual(results[0]["status"], "unavailable")
+        self.assertTrue(self._spin_until(lambda: bool(self.endpoint.cancels)))
+        self.assertEqual(self.endpoint.cancels, ["ctx-1"])
+        self.assertEqual(len(results), 1)
+        self.assertEqual(self.client.context_id, "")
+        self.assertEqual(self.client.capabilities, frozenset())
+        stale = self._await(lambda done: self.client.execute("ctx-1", {"version": 1}, done))
+        self.assertEqual(stale["status"], "stale")
+        self.assertEqual(self.endpoint.executes, [])
+
+    def test_broker_replacement_settles_begin_and_never_replays_to_new_owner(self) -> None:
+        self.endpoint.hold_begin = True
+        replacement = QDBusConnection.connectToBus(
+            QDBusConnection.BusType.SessionBus,
+            "gabbee-window-test-replacement",
+        )
+        replacement_endpoint = _Endpoint()
+        self.assertTrue(replacement.isConnected())
+        self.assertTrue(replacement.registerObject(
+            PATH,
+            replacement_endpoint,
+            QDBusConnection.RegisterOption.ExportAllSlots,
+        ))
+        results: list[dict] = []
+
+        def replace_broker() -> None:
+            self.assertTrue(self.server.unregisterService(SERVICE))
+            self.assertTrue(replacement.registerService(SERVICE))
+
+        self.endpoint.begin_entered.connect(replace_broker)
+        self.client.begin(results.append)
+        self.assertTrue(self._spin_until(lambda: bool(results)))
+        self.assertEqual(len(results), 1)
+        self.assertEqual(results[0]["status"], "unavailable")
+        self.assertTrue(self._spin_until(lambda: bool(self.endpoint.cancels)))
+        self.assertEqual(self.endpoint.cancels, ["ctx-1"])
+        self.assertEqual(replacement_endpoint.begins, 0)
+        self.assertEqual(replacement_endpoint.executes, [])
+        self.assertEqual(self.client.context_id, "")
+        self.assertEqual(self.client.capabilities, frozenset())
+        stale = self._await(lambda done: self.client.execute("ctx-1", {"version": 1}, done))
+        self.assertEqual(stale["status"], "stale")
+        self.assertEqual(len(results), 1)
+        replacement.unregisterObject(PATH)
+        replacement.unregisterService(SERVICE)
+        QDBusConnection.disconnectFromBus("gabbee-window-test-replacement")
+
+
+    def test_voice_owner_replacement_retires_held_begin_before_late_reply(self) -> None:
+        self.endpoint.hold_begin = True
+        replacement = QDBusConnection.connectToBus(
+            QDBusConnection.BusType.SessionBus,
+            "gabbee-voice-test-replacement",
+        )
+        self.assertTrue(replacement.isConnected())
+        results: list[dict] = []
+
+        def replace_voice() -> None:
+            self.assertTrue(self.voice.unregisterService(VOICE_SERVICE))
+            self.assertTrue(replacement.registerService(VOICE_SERVICE))
+
+        self.endpoint.begin_entered.connect(replace_voice)
+        self.client.begin(results.append)
+        self.assertTrue(self._spin_until(lambda: bool(results)))
+        self.assertEqual(len(results), 1)
+        self.assertEqual(results[0]["status"], "unavailable")
+        self.assertTrue(self._spin_until(lambda: bool(self.endpoint.cancels)))
+        self.assertEqual(self.endpoint.cancels, ["ctx-1"])
+        self.assertEqual(self.client.context_id, "")
+        self.assertEqual(self.client.capabilities, frozenset())
+        stale = self._await(lambda done: self.client.execute("ctx-1", {"version": 1}, done))
+        self.assertEqual(stale["status"], "stale")
+        self.assertEqual(self.endpoint.executes, [])
+        self.assertEqual(len(results), 1)
+        replacement.unregisterService(VOICE_SERVICE)
+        QDBusConnection.disconnectFromBus("gabbee-voice-test-replacement")
+
+
+if __name__ == "__main__":
+    unittest.main()
