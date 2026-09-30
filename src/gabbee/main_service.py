@@ -19,6 +19,7 @@ from .control import GabbeeControlService
 from .controller import GabbeeController
 from .push_to_talk import PushToTalkBindings
 from .qindaqt_voice import QindaQtVoiceService
+from .window_management_client import WindowManagementClient
 from .ui.global_shortcuts import shortcut_binding_factory_for_session
 from .ui.sounds import FeedbackSounds
 
@@ -56,12 +57,20 @@ def main(argv: list[str] | None = None) -> int:
     app.aboutToQuit.connect(control_service.close)
 
     voice_service = QindaQtVoiceService(controller, config)
-    if not voice_service.open():
+    voice_available = voice_service.open()
+    if not voice_available:
         print(
             "Note: the QindaQt voice applet cannot reach Gabbee; another "
             "org.qindaqt.Voice1 provider may already own that name.",
             file=sys.stderr,
         )
+    window_management_client = None
+    if voice_available:
+        # AGENT-CONTRACT: the native broker authenticates the unique bus owner
+        # that exports Voice1, so this client must use that exact connection.
+        window_management_client = WindowManagementClient(voice_service.connection, app)
+        controller.set_window_management_client(window_management_client)
+        app.aboutToQuit.connect(window_management_client.close)
     app.aboutToQuit.connect(voice_service.close)
 
     shortcuts = PushToTalkBindings(

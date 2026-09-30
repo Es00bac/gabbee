@@ -10,6 +10,7 @@ from .config import load_config
 from .control import GabbeeControlService
 from .controller import GabbeeController
 from .qindaqt_voice import QindaQtVoiceService
+from .window_management_client import WindowManagementClient
 
 from .ui.bar import FloatingBar
 from .ui.command_studio import CommandStudioWindow
@@ -61,12 +62,20 @@ def main(argv: list[str] | None = None) -> int:
     # keeps working on desktops that do not consume org.qindaqt.Voice1, and a
     # name already taken means another provider is serving this session.
     voice_service = QindaQtVoiceService(controller, config)
-    if not voice_service.open():
+    voice_available = voice_service.open()
+    if not voice_available:
         print(
-            "Note: the QindaQt voice applet cannot reach Gabbee; "
-            "another org.qindaqt.Voice1 provider may already own that name.",
+            "Note: the QindaQt voice applet cannot reach Gabbee; another "
+            "org.qindaqt.Voice1 provider may already own that name.",
             file=sys.stderr,
         )
+    window_management_client = None
+    if voice_available:
+        # AGENT-CONTRACT: the native broker authenticates the unique bus owner
+        # that exports Voice1, so this client must use that exact connection.
+        window_management_client = WindowManagementClient(voice_service.connection, app)
+        controller.set_window_management_client(window_management_client)
+        app.aboutToQuit.connect(window_management_client.close)
     app.aboutToQuit.connect(voice_service.close)
 
     try:

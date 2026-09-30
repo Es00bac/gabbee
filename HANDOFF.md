@@ -1,5 +1,11 @@
 # Gabbee implementation handoff
 
+## 2026-09-30 — Native window command source checkpoint
+
+Exact candidate `31147a55021aec1f65fac62d979b229f79cf37cc` adds the separate command-hotkey client and parser, including asynchronous owner admission and retirement of late BeginCommand replies. Owner replacement and shutdown settle pending callbacks once; a late accepted context is canceled against its original broker owner and cannot reopen the microphone or revive capabilities.
+
+Manager private-bus/offscreen focused verification passes 88 tests and 20 subtests (one existing PyGI deprecation warning). Candidate broader verification records 325 tests and 20 subtests. Dictation and recognized-refusal separation are covered. The compositor currently publishes 20 qualified operations; grouping, installed-application catalog/launch and consolidated deployed-session use remain separate gates. No microphone or live desktop operation was exercised.
+
 ## Current implementation
 
 Gabbee now has the ElevenLabs-first semantic dictation and deterministic desktop-control layer described in the project roadmap.
@@ -12,6 +18,7 @@ The primary runtime is:
 4. Commit once on release; use Scribe v2 batch recovery if realtime fails, and Whisper on this computer if batch recovery fails too (never for a "nobody spoke" answer). The local model starts loading as soon as the realtime connection fails.
 5. Parse semantic numbers/entities and spoken layout using captured surrounding text and the selected schema-v3 app profile.
 6. Deliver once through verified IBus, AT-SPI, restored clipboard paste, or `dotool`, retaining failed audio and deleting successful audio.
+7. For the separate command shortcut in QindaQt, capture a native window-management context on the same session-bus connection that owns Voice1, parse semantic operations, and send one versioned JSON request. A recognized unsupported or refused request is displayed and never falls through to text delivery or simulated keys.
 
 Normal dictation never enters command dispatch. The separate command shortcut resolves only exact compiled patterns or the deterministic built-in grammar.
 
@@ -44,7 +51,7 @@ Normal dictation never enters command dispatch. The separate command shortcut re
 
 ## Verification state
 
-The repository’s complete pytest suite covers legacy behavior plus semantic formatting, realtime events and recovery, entity offsets, typed patterns, v1/v2-to-v3 migration, forbidden actions, profile selection, delivery order, focus changes, clipboard restoration, AT-SPI/pointer preference, KWin data, recursive grids, macro failure/cancellation, WAV recovery, and diagnostics privacy.
+The repository’s complete pytest suite covers legacy behavior plus semantic formatting, realtime events and recovery, entity offsets, typed patterns, v1/v2-to-v3 migration, forbidden actions, profile selection, delivery order, focus changes, clipboard restoration, AT-SPI/pointer preference, KWin data, recursive grids, macro failure/cancellation, WAV recovery, and diagnostics privacy. Native window-command parser/controller coverage is in `tests/test_window_commands.py`; same-connection private-bus coverage is in `tests/test_window_management_client.py`.
 
 Use:
 
