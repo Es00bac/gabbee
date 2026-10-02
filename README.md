@@ -114,7 +114,10 @@ journalctl --user -u gabbee-voice-watchdog.service
 The timer starts at login and checks every 10 seconds. It finds the physical
 QindaQt session under KWin's `--drm` compositor, restores its activation
 environment if a nested session overwrote it, and repairs missing or misdirected
-KDE/desktop portals. Units inherit the activation environment published by the
+native QindaQt/desktop portals under `/usr/bin/qindaqt-kwin --drm`, or the
+existing KDE/desktop pair under stock `kwin_wayland --drm`. The physical parent
+fixes the backend choice for that check: missing native owners never select or
+restart the KDE backend. Units inherit the activation environment published by the
 physical session supervisor before resident services start. Private test sessions
 cannot publish it. The KDE backend keeps its required KDE identity; runtime
 pins are deliberately avoided because they can retain a previous login's bus or

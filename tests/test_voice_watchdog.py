@@ -3,15 +3,19 @@ from unittest.mock import Mock, patch
 
 import pytest
 
-from gabbee.voice_watchdog import BACKEND, PORTAL, VOICE, Watchdog, desktop_environment
+from gabbee.voice_watchdog import (BACKEND, COMPOSITOR_KEY, NATIVE_BACKEND, NATIVE_UNITS,
+                                  PORTAL, UNITS, VOICE, Watchdog, desktop_environment)
 
 
 class Harness(Watchdog):
-    def __init__(self):
+    def __init__(self, native=False):
+        with patch("gabbee.voice_watchdog.RecoveryReports"):
+            super().__init__({"XDG_RUNTIME_DIR": "/tmp",
+                              COMPOSITOR_KEY: "qindaqt-kwin" if native else "kwin_wayland"})
         self.events = []
         self.reports = Mock()
         self.reports.begin.return_value = True
-        self.owners = {VOICE: ":1.1", PORTAL: ":1.2", BACKEND: ":1.3"}
+        self.owners = {VOICE: ":1.1", PORTAL: ":1.2", self.backend: ":1.3"}
         self.status = {"state": 1, "enabled": True, "reasonCode": "ok"}
         self.saved = {"voice": ":1.1", "peers": [":1.2", ":1.3"], "last_repair": 0}
         self.has_session = True
@@ -44,7 +48,7 @@ class Harness(Watchdog):
     def run(self, *args, **kwargs):
         self.events.append(args)
         if "restart" in args:
-            self.owners[PORTAL], self.owners[BACKEND] = ":1.7", ":1.8"
+            self.owners[PORTAL], self.owners[self.backend] = ":1.7", ":1.8"
 
     def restart_voice(self, owner):
         self.events.append("rebind")
@@ -59,8 +63,9 @@ def no_delays():
         yield
 
 
-def test_healthy_service_is_not_restarted():
-    w = Harness()
+@pytest.mark.parametrize("native", [True, False])
+def test_healthy_service_is_not_restarted(native):
+    w = Harness(native=native)
     w.check()
     assert w.events == ["environment"]
 
@@ -162,19 +167,21 @@ def test_restart_rechecks_state_immediately_before_signalling(state, enabled):
         pidfd.assert_not_called()
 
 
-def test_virtual_desktop_is_never_authoritative(tmp_path):
+@pytest.mark.parametrize("compositor", ["qindaqt-kwin", "kwin_wayland"])
+def test_virtual_desktop_is_never_authoritative(tmp_path, compositor):
     proc = tmp_path / "12"
     proc.mkdir()
     (proc / "comm").write_text("qindaqt-session\n")
     (proc / "stat").write_text("12 (qindaqt-session) S 11 0 0")
     with patch("gabbee.voice_watchdog.Path", side_effect=lambda p: tmp_path if p == "/proc" else Path(p)), \
-         patch("gabbee.voice_watchdog.process_arguments", return_value=["kwin_wayland", "--virtual"]), \
+         patch("gabbee.voice_watchdog.process_arguments", return_value=[compositor, "--drm", "--virtual"]), \
          patch("gabbee.voice_watchdog.process_environment") as env:
         assert desktop_environment() is None
         env.assert_not_called()
 
 
-def test_physical_desktop_environment_excludes_secrets(tmp_path):
+@pytest.mark.parametrize("compositor", ["qindaqt-kwin", "kwin_wayland"])
+def test_physical_desktop_environment_excludes_secrets(tmp_path, compositor):
     proc = tmp_path / "12"
     proc.mkdir()
     (proc / "comm").write_text("qindaqt-session\n")
@@ -183,11 +190,17 @@ def test_physical_desktop_environment_excludes_secrets(tmp_path):
               "WAYLAND_DISPLAY": "qindaqt-0", "XDG_RUNTIME_DIR": "/run/user/1000",
               "PRIVATE_KEY": "do-not-copy"}
     with patch("gabbee.voice_watchdog.Path", side_effect=lambda p: tmp_path if p == "/proc" else Path(p)), \
-         patch("gabbee.voice_watchdog.process_arguments", return_value=["/usr/bin/kwin_wayland", "--drm"]), \
+         patch("gabbee.voice_watchdog.process_arguments", return_value=[f"/usr/bin/{compositor}", "--drm"]), \
          patch("gabbee.voice_watchdog.process_environment", return_value=source):
         env = desktop_environment()
         assert env["WAYLAND_DISPLAY"] == "qindaqt-0"
         assert "PRIVATE_KEY" not in env
+        assert env[COMPOSITOR_KEY] == compositor
+        with patch("gabbee.voice_watchdog.RecoveryReports"):
+            watchdog = Watchdog(env)
+        assert COMPOSITOR_KEY not in watchdog.desktop
+        assert COMPOSITOR_KEY not in watchdog.env
+        assert watchdog.backend == (NATIVE_BACKEND if compositor == "qindaqt-kwin" else BACKEND)
 
 
 def test_snapshot_drops_transcript_fields():
@@ -244,3 +257,52 @@ def test_packaged_dropins_do_not_override_new_login_environment():
         assert 'EnvironmentFile=' not in path.read_text()
     backend = root / 'plasma-xdg-desktop-portal-kde.service.d/90-gabbee-physical-session.conf'
     assert 'Environment=XDG_CURRENT_DESKTOP=KDE' in backend.read_text()
+
+
+@pytest.mark.parametrize("native", [True, False])
+def test_repair_is_bound_to_physical_compositor_backend_and_units(native):
+    w = Harness(native=native)
+    selected = NATIVE_BACKEND if native else BACKEND
+    other = BACKEND if native else NATIVE_BACKEND
+    units = NATIVE_UNITS if native else UNITS
+    w.owners[selected] = ""
+    w.owner = Mock(wraps=w.owner)
+    w.check()
+    assert ("systemctl", "--user", "restart", *units) in w.events
+    assert [("systemctl", "--user", "reset-failed", unit) for unit in units] == [
+        event for event in w.events if isinstance(event, tuple) and "reset-failed" in event]
+    assert all(call.args[0] != other for call in w.owner.call_args_list)
+    assert w.saved["peers"] == [":1.7", ":1.8"]
+
+
+@pytest.mark.parametrize("native", [True, False])
+def test_backend_restart_failure_never_switches_to_other_mode(native):
+    w = Harness(native=native)
+    w.owners[w.backend] = ""
+    run = w.run
+    def fail_restart(*args, **kwargs):
+        if "restart" in args:
+            raise RuntimeError("selected backend failed")
+        return run(*args, **kwargs)
+    w.run = fail_restart
+    with pytest.raises(RuntimeError, match="selected backend failed"):
+        w.check()
+    assert "rebind" not in w.events
+    assert w.saved["peers"] == [":1.2", ":1.3"]
+    assert all(event[-1] in w.units for event in w.events
+               if isinstance(event, tuple) and "reset-failed" in event)
+
+
+def test_multiple_native_and_stock_physical_desktops_are_not_chosen(tmp_path):
+    for pid, parent in ((12, 11), (22, 21)):
+        proc = tmp_path / str(pid)
+        proc.mkdir()
+        (proc / "comm").write_text("qindaqt-session\n")
+        (proc / "stat").write_text(f"{pid} (qindaqt-session) S {parent} 0 0")
+    source = {"DBUS_SESSION_BUS_ADDRESS": "unix:path=test", "WAYLAND_DISPLAY": "test",
+              "XDG_RUNTIME_DIR": "/tmp"}
+    with patch("gabbee.voice_watchdog.Path", side_effect=lambda p: tmp_path if p == "/proc" else Path(p)), \
+         patch("gabbee.voice_watchdog.process_arguments", side_effect=lambda pid: [
+             "qindaqt-kwin" if pid == 11 else "kwin_wayland", "--drm"]), \
+         patch("gabbee.voice_watchdog.process_environment", return_value=source):
+        assert desktop_environment() is None

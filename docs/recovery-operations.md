@@ -34,6 +34,14 @@ manager before starting resident services; private supervisors cannot change
 that environment. The watcher restores that same physical environment before
 repair. Drop-ins inherit it rather than pinning runtime files: stale files from
 an earlier login would override the new session's display/bus and break login.
+The physical parent executable selects one portal pair: `qindaqt-kwin --drm`
+uses `org.freedesktop.impl.portal.desktop.qindaqt` and restarts only
+`xdg-desktop-portal-qindaqt.service` plus `xdg-desktop-portal.service`; stock
+`kwin_wayland --drm` preserves the KDE owner and its existing backend/frontend
+units. Virtual or multiple physical desktops remain ineligible. A missing or
+failed native backend never falls back to KDE. The private compositor selection
+marker is not copied to the activation environment or incident records.
+
 The KDE portal alone retains its static `XDG_CURRENT_DESKTOP=KDE` compatibility
 identity. Update both hosts through the overlay, including drop-ins and a user
 manager reload. When migrating a prior source-script install, replace only its

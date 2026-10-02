@@ -24,6 +24,9 @@ VOICE = "org.qindaqt.Voice1"
 PORTAL = "org.freedesktop.portal.Desktop"
 BACKEND = "org.freedesktop.impl.portal.desktop.kde"
 UNITS = ("plasma-xdg-desktop-portal-kde.service", "xdg-desktop-portal.service")
+NATIVE_BACKEND = "org.freedesktop.impl.portal.desktop.qindaqt"
+NATIVE_UNITS = ("xdg-desktop-portal-qindaqt.service", "xdg-desktop-portal.service")
+COMPOSITOR_KEY = "_gabbee_compositor"
 ENV_KEYS = ("DBUS_SESSION_BUS_ADDRESS", "DISPLAY", "WAYLAND_DISPLAY",
             "XDG_RUNTIME_DIR", "XDG_CURRENT_DESKTOP", "XDG_SESSION_DESKTOP")
 
@@ -48,12 +51,16 @@ def desktop_environment() -> dict[str, str] | None:
                 continue
             parent = int((proc / "stat").read_text().rsplit(") ", 1)[1].split()[1])
             args = process_arguments(parent)
-            if Path(args[0]).name != "kwin_wayland" or "--drm" not in args or "--virtual" in args:
+            if Path(args[0]).name not in ("qindaqt-kwin", "kwin_wayland") or "--drm" not in args or "--virtual" in args:
                 continue
             source = process_environment(int(proc.name))
             if not all(source.get(k) for k in ("DBUS_SESSION_BUS_ADDRESS", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR")):
                 continue
-            candidates.append({k: source.get(k, "") for k in ENV_KEYS})
+            # AGENT-CONTRACT: bind recovery to the proven physical parent, not
+            # XDG labels or whichever portal happens to be running. This private
+            # selection marker is stripped before any environment is published.
+            candidates.append({**{k: source.get(k, "") for k in ENV_KEYS},
+                               COMPOSITOR_KEY: Path(args[0]).name})
         except (OSError, ValueError, IndexError):
             continue
     # Refuse to choose between multiple physical desktops belonging to one user.
@@ -62,8 +69,11 @@ def desktop_environment() -> dict[str, str] | None:
 
 class Watchdog:
     def __init__(self, desktop: dict[str, str]):
-        self.desktop = desktop
-        self.env = dict(os.environ, **desktop)
+        native = desktop.get(COMPOSITOR_KEY) == "qindaqt-kwin"
+        self.backend = NATIVE_BACKEND if native else BACKEND
+        self.units = NATIVE_UNITS if native else UNITS
+        self.desktop = {k: desktop[k] for k in ENV_KEYS if k in desktop}
+        self.env = dict(os.environ, **self.desktop)
         self.state_path = Path(desktop["XDG_RUNTIME_DIR"]) / "gabbee-voice-watchdog.json"
         self.reports = RecoveryReports()
 
@@ -164,7 +174,7 @@ class Watchdog:
         snap = self.snapshot() if voice else None
         if snap and not snap["enabled"]:
             return
-        peers = [self.owner(PORTAL), self.owner(BACKEND)]
+        peers = [self.owner(PORTAL), self.owner(self.backend)]
         changed = bool(previous.get("voice") == voice and previous.get("peers") != peers)
         repair_portals = not all(self.portal_on_desktop(peer) for peer in peers)
         needs_rebind = changed or repair_portals or not voice
@@ -187,9 +197,9 @@ class Watchdog:
         if repair_portals:
             # reset-failed returns nonzero for an already unloaded unit. That
             # is not a reason to skip the start that would load it again.
-            for unit in UNITS:
+            for unit in self.units:
                 self.run("systemctl", "--user", "reset-failed", unit, check=False)
-            self.run("systemctl", "--user", "restart", *UNITS, timeout=35)
+            self.run("systemctl", "--user", "restart", *self.units, timeout=35)
             print("Restored desktop portal services.", flush=True)
         if needs_rebind:
             if voice:
@@ -200,7 +210,7 @@ class Watchdog:
                 print("Activated missing dictation provider.", flush=True)
             time.sleep(1)  # Allow asynchronous shortcut registration to settle.
             voice = self.owner(VOICE)
-            peers = [self.owner(PORTAL), self.owner(BACKEND)]
+            peers = [self.owner(PORTAL), self.owner(self.backend)]
             if not self.shortcut_session_present(voice):
                 raise RuntimeError("Dictation shortcut session is not ready")
             self.reports.finish("dictation", True, {"shortcut_session_verified": True})
