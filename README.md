@@ -19,7 +19,7 @@ The project is experimental, but its core paths are implemented and covered by a
 - Schema-v3 command patterns with typed slots: `text`, `integer`, `digits`, `grouped_digits`, `phone`, `choice`, `app`, `window`, and `ui_target`.
 - Desktop-only macros for text, keys, waits, app/window activation, installed desktop entries, accessible actions, pointer actions, scrolling, bounded repeats, and target-exists branches.
 - Automatic app profiles by desktop-file ID and optional title regex, plus a persistent manual override.
-- KWin window discovery/activation on Plasma through short-lived generated scripts and a private D-Bus callback. On other compositors, IBus delivery and AT-SPI control remain available while compositor-level window switching is disabled.
+- KWin window discovery/activation through short-lived generated scripts and a private D-Bus callback. QindaQt prefers the registered `org.qindaqt.KWin` native scripting endpoint; independent stock KDE sessions retain the `org.kde.KWin` fallback. On other compositors, IBus delivery and AT-SPI control remain available while compositor-level window switching is disabled.
 - AT-SPI target discovery and action invocation, non-focus-stealing numbered overlays, and a recursive screen-grid fallback.
 - Provider-specific settings, first-run setup, Secret Service/KDE Wallet credentials, redacted diagnostics, and distinct dictation/command feedback.
 

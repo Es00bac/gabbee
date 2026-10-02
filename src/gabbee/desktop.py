@@ -629,11 +629,16 @@ class KWinQtScriptBridge:
 
     WINDOW_INTERFACE = "io.gabbee.WindowBridge"
     WINDOW_PATH = "/WindowBridge"
+    _ENDPOINTS = (
+        ("org.qindaqt.KWin", "/org/qindaqt/KWin/Scripting", "org.qindaqt.KWin"),
+        ("org.kde.KWin", "/Scripting", "org.kde.kwin"),
+    )
 
     def __init__(self, *, timeout_ms: int = 1_500, qdbus: str | None = None) -> None:
         self.timeout_ms = timeout_ms
         self.qdbus = qdbus or shutil.which("qdbus6") or shutil.which("qdbus")
         self._main_thread_invoker = _create_main_thread_invoker()
+        self._endpoint: tuple[str, str, str] | None = None
 
     @classmethod
     def try_create(cls) -> KWinScriptBridge | None:
@@ -647,15 +652,26 @@ class KWinQtScriptBridge:
             connection = QDBusConnection.sessionBus()
             if QCoreApplication.instance() is None or not connection.isConnected():
                 return None
-            interface = connection.interface()
-            registered = interface.isServiceRegistered("org.kde.KWin") if interface is not None else False
-            if hasattr(registered, "value"):
-                registered = registered.value()
-            if not registered:
+            bridge._endpoint = bridge._registered_endpoint(connection.interface())
+            if bridge._endpoint is None:
                 return None
         except Exception:
             return None
         return bridge
+
+    @classmethod
+    def _registered_endpoint(cls, interface) -> tuple[str, str, str] | None:
+        if interface is None:
+            return None
+        for endpoint in cls._ENDPOINTS:
+            registered = interface.isServiceRegistered(endpoint[0])
+            if hasattr(registered, "isValid") and not registered.isValid():
+                return None
+            if hasattr(registered, "value"):
+                registered = registered.value()
+            if registered:
+                return endpoint
+        return None
 
     def list_windows(self) -> list[dict[str, object]]:
         result = self._run_on_application_thread(self._list_windows_on_application_thread, [])
@@ -760,6 +776,18 @@ callDBus({json.dumps(service_name)}, {json.dumps(self.WINDOW_PATH)},
     def _run_script(self, script: str, receiver: "_KWinReplyReceiver") -> bool:
         if not self.qdbus:
             return False
+        if self._endpoint is None:
+            try:
+                from PyQt6.QtDBus import QDBusConnection
+
+                self._endpoint = self._registered_endpoint(QDBusConnection.sessionBus().interface())
+            except Exception:
+                return False
+        if self._endpoint is None:
+            return False
+        # AGENT-GUARD: choose once. A failed native call must never load/run or
+        # unload its script through the independent stock compositor endpoint.
+        service, scripting_path, interface_prefix = self._endpoint
         script_path = ""
         plugin_name = f"gabbee-window-{uuid.uuid4().hex}"
         script_id = ""
@@ -772,9 +800,9 @@ callDBus({json.dumps(service_name)}, {json.dumps(self.WINDOW_PATH)},
             loaded = subprocess.run(
                 [
                     self.qdbus,
-                    "org.kde.KWin",
-                    "/Scripting",
-                    "org.kde.kwin.Scripting.loadScript",
+                    service,
+                    scripting_path,
+                    f"{interface_prefix}.Scripting.loadScript",
                     script_path,
                     plugin_name,
                 ],
@@ -785,15 +813,16 @@ callDBus({json.dumps(service_name)}, {json.dumps(self.WINDOW_PATH)},
             )
             if loaded.returncode != 0:
                 return False
-            script_id = loaded.stdout.strip().splitlines()[-1].strip()
+            lines = loaded.stdout.strip().splitlines()
+            script_id = lines[-1].strip() if lines else ""
             if not script_id.isdigit():
                 return False
             ran = subprocess.run(
                 [
                     self.qdbus,
-                    "org.kde.KWin",
-                    f"/Scripting/Script{script_id}",
-                    "org.kde.kwin.Script.run",
+                    service,
+                    f"{scripting_path}/Script{script_id}",
+                    f"{interface_prefix}.Script.run",
                 ],
                 check=False,
                 stdout=subprocess.DEVNULL,
@@ -807,18 +836,22 @@ callDBus({json.dumps(service_name)}, {json.dumps(self.WINDOW_PATH)},
             return False
         finally:
             if script_id.isdigit():
-                subprocess.run(
-                    [
-                        self.qdbus,
-                        "org.kde.KWin",
-                        "/Scripting",
-                        "org.kde.kwin.Scripting.unloadScript",
-                        plugin_name,
-                    ],
-                    check=False,
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                )
+                try:
+                    subprocess.run(
+                        [
+                            self.qdbus,
+                            service,
+                            scripting_path,
+                            f"{interface_prefix}.Scripting.unloadScript",
+                            plugin_name,
+                        ],
+                        check=False,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        timeout=2,
+                    )
+                except (OSError, subprocess.SubprocessError):
+                    pass
             if script_path:
                 try:
                     Path(script_path).unlink()

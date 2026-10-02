@@ -6,6 +6,20 @@ Exact candidate `31147a55021aec1f65fac62d979b229f79cf37cc` adds the separate com
 
 Manager private-bus/offscreen focused verification passes 88 tests and 20 subtests (one existing PyGI deprecation warning). Candidate broader verification records 325 tests and 20 subtests. Dictation and recognized-refusal separation are covered. The compositor currently publishes 20 qualified operations; grouping, installed-application catalog/launch and consolidated deployed-session use remain separate gates. No microphone or live desktop operation was exercised.
 
+## QindaQt scripting namespace compatibility
+
+The script bridge selects registered `org.qindaqt.KWin` first, with
+`/org/qindaqt/KWin/Scripting` and `/org/qindaqt/KWin/Scripting/Script<N>`, using
+`org.qindaqt.KWin.Scripting` and `org.qindaqt.KWin.Script`. If native KWin is
+absent, independent stock desktops retain `org.kde.KWin`, `/Scripting`,
+`/Scripting/Script<N>` and the `org.kde.kwin` interfaces. Selection is retained
+for the bridge lifetime: a failed native load/run/unload never switches to a
+legacy alias. An unavailable or invalid registry reply produces no bridge.
+Script unload is bounded and generated-file/callback cleanup still runs when
+the selected endpoint fails. Focused tests inspect actual subprocess argv and
+cleanup through fake registry/subprocess collaborators; they do not operate a
+host compositor, user input or microphone.
+
 ## Current implementation
 
 Gabbee now has the ElevenLabs-first semantic dictation and deterministic desktop-control layer described in the project roadmap.
