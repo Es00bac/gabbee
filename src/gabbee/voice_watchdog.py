@@ -116,7 +116,17 @@ class Watchdog:
         if not owner:
             return False
         pid = self.bus_call("GetConnectionUnixProcessID", owner)
-        env = process_environment(pid)
+        try:
+            env = process_environment(pid)
+        except PermissionError:
+            if self.backend != NATIVE_BACKEND:
+                raise
+            # AGENT-CONTRACT: the native portal intentionally blocks /proc
+            # environ reads. Its D-Bus owner must be the systemd service's
+            # exact MainPID; do not weaken the portal's process protection.
+            main_pid = self.run("systemctl", "--user", "show", "--property=MainPID",
+                                "--value", "xdg-desktop-portal-qindaqt.service")
+            return main_pid.strip() == str(pid)
         return all(env.get(k, "") == self.desktop[k] for k in ("DISPLAY", "WAYLAND_DISPLAY"))
 
     def shortcut_session_present(self, voice_owner: str) -> bool:

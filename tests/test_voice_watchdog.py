@@ -149,6 +149,30 @@ def test_wrong_portal_display_is_repaired():
     assert any(isinstance(e, tuple) and "restart" in e for e in w.events)
 
 
+def test_protected_native_portal_uses_exact_systemd_main_pid():
+    w = Watchdog({"XDG_RUNTIME_DIR": "/tmp", "DISPLAY": ":1",
+                  "WAYLAND_DISPLAY": "qindaqt-0", COMPOSITOR_KEY: "qindaqt-kwin"})
+    with patch.object(w, "bus_call", return_value=31950), \
+         patch("gabbee.voice_watchdog.process_environment", side_effect=PermissionError), \
+         patch.object(w, "run", return_value="31950\n") as run:
+        assert w.portal_on_desktop(":1.3")
+        run.assert_called_once_with("systemctl", "--user", "show", "--property=MainPID",
+                                    "--value", "xdg-desktop-portal-qindaqt.service")
+        run.return_value = "31951\n"
+        assert not w.portal_on_desktop(":1.3")
+
+
+def test_readable_portal_with_wrong_display_is_not_accepted_by_pid():
+    w = Watchdog({"XDG_RUNTIME_DIR": "/tmp", "DISPLAY": ":1",
+                  "WAYLAND_DISPLAY": "qindaqt-0", COMPOSITOR_KEY: "qindaqt-kwin"})
+    with patch.object(w, "bus_call", return_value=31950), \
+         patch("gabbee.voice_watchdog.process_environment",
+               return_value={"DISPLAY": ":2", "WAYLAND_DISPLAY": "qindaqt-0"}), \
+         patch.object(w, "run") as run:
+        assert not w.portal_on_desktop(":1.3")
+        run.assert_not_called()
+
+
 def test_repair_cooldown_bounds_repeated_failure():
     w = Harness()
     w.saved["last_repair"] = 95

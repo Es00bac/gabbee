@@ -41,6 +41,10 @@ uses `org.freedesktop.impl.portal.desktop.qindaqt` and restarts only
 units. Virtual or multiple physical desktops remain ineligible. A missing or
 failed native backend never falls back to KDE. The private compositor selection
 marker is not copied to the activation environment or incident records.
+The native portal protects its process environment from same-user reads. When
+that read is denied, the watcher verifies that the portal's D-Bus owner PID is
+the exact `MainPID` of `xdg-desktop-portal-qindaqt.service`; readable portal
+environments must still match the physical display.
 
 The KDE portal alone retains its static `XDG_CURRENT_DESKTOP=KDE` compatibility
 identity. Update both hosts through the overlay, including drop-ins and a user
