@@ -175,6 +175,14 @@ class Watchdog:
         except (OSError, ValueError, IndexError):
             return False
 
+    def native_session_owner(self, owner: str) -> bool:
+        if self.backend != NATIVE_BACKEND or not owner:
+            return False
+        try:
+            return self.native_session_portal(self.bus_call("GetConnectionUnixProcessID", owner))
+        except (OSError, RuntimeError, ValueError):
+            return False
+
     def shortcut_session_present(self, voice_owner: str) -> bool:
         pid = self.bus_call("GetConnectionUnixProcessID", voice_owner)
         paths = self.run("busctl", "--user", "--timeout=4", "tree", "--list", PORTAL)
@@ -238,10 +246,12 @@ class Watchdog:
         # A fresh login may already own a protected native backend and a new
         # frontend. Restart only peers that survived the previous generation
         # or are actually missing/misdirected; never collide with its child.
+        current_native_backend = self.native_session_owner(peers[1])
         repair_units = [unit for index, unit in enumerate(self.units)
                         if (not self.portal_on_desktop(peers[1 - index]) or
                             (session_changed and len(prior_peers) > 1 - index and
-                             prior_peers[1 - index] == peers[1 - index]))]
+                             prior_peers[1 - index] == peers[1 - index] and
+                             not (index == 0 and current_native_backend)))]
         repair_portals = bool(repair_units)
         needs_rebind = changed or repair_portals or not voice
         if not needs_rebind:

@@ -22,6 +22,7 @@ class Harness(Watchdog):
         self.saved = {"voice": ":1.1", "peers": [":1.2", ":1.3"], "last_repair": 0}
         self.has_session = True
         self.correct_display = True
+        self.current_native_backend = False
 
     def restore_environment(self):
         self.events.append("environment")
@@ -37,6 +38,9 @@ class Harness(Watchdog):
 
     def portal_on_desktop(self, owner):
         return bool(owner) and self.correct_display
+
+    def native_session_owner(self, owner):
+        return self.current_native_backend and owner == self.owners[self.backend]
 
     def shortcut_session_present(self, owner):
         return self.has_session
@@ -238,6 +242,17 @@ def test_new_physical_login_restarts_only_frontend_retained_from_old_session():
     w.saved["session_generation"] = "64076:prior-birth"
     w.owners[VOICE] = ":1.9"
     w.owners[w.backend] = ":1.8"
+    w.check()
+    assert ("systemctl", "--user", "restart", "xdg-desktop-portal.service") in w.events
+    assert not any(isinstance(e, tuple) and "restart" in e and
+                   "xdg-desktop-portal-qindaqt.service" in e for e in w.events)
+
+
+def test_reused_bus_name_does_not_restart_current_physical_backend_child():
+    w = Harness(native=True)
+    w.session_generation = "77836:current-birth"
+    w.saved["session_generation"] = "64076:prior-birth"
+    w.current_native_backend = True
     w.check()
     assert ("systemctl", "--user", "restart", "xdg-desktop-portal.service") in w.events
     assert not any(isinstance(e, tuple) and "restart" in e and
