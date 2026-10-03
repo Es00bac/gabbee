@@ -2,7 +2,8 @@ from unittest.mock import Mock, patch
 import subprocess
 import json
 
-from gabbee.desktop_recovery import SERVICES, check_desktop_services, check_settings_service
+from gabbee.desktop_recovery import (DISPLAY_UNIT, SERVICES, check_desktop_services,
+                                     check_settings_service)
 from gabbee.recovery_reports import RecoveryReports
 
 
@@ -31,6 +32,35 @@ def test_one_timeout_does_not_hide_other_services(tmp_path):
             *[{'LoadState': 'loaded', 'NRestarts': '0'}] * (len(SERVICES) - 1)]):
         check_desktop_services(w, RecoveryReports(tmp_path))
     assert w.owner.call_count == len(SERVICES) - 1
+
+
+def test_one_display_snapshot_miss_does_not_restart_the_service(tmp_path):
+    w = Mock()
+    w.owner.return_value = ':1.2'
+    w.display_snapshot_responds.return_value = False
+    current = {'LoadState': 'loaded', 'ActiveState': 'active', 'NRestarts': '0',
+               'InvocationID': 'same-invocation'}
+    with patch('gabbee.desktop_recovery.SERVICES', {DISPLAY_UNIT: SERVICES[DISPLAY_UNIT]}), \
+         patch('gabbee.desktop_recovery.inspect_unit', return_value=current):
+        check_desktop_services(w, RecoveryReports(tmp_path))
+    w.run.assert_not_called()
+    assert json.loads((tmp_path / 'observations.json').read_text())[DISPLAY_UNIT][
+        'snapshot_probe_failures'] == 1
+
+
+def test_two_display_snapshot_misses_restart_and_verify_its_method(tmp_path):
+    w = Mock()
+    w.owner.return_value = ':1.2'
+    w.display_snapshot_responds.side_effect = [False, False, True]
+    current = {'LoadState': 'loaded', 'ActiveState': 'active', 'Result': 'success',
+               'NRestarts': '0', 'InvocationID': 'same-invocation'}
+    with patch('gabbee.desktop_recovery.SERVICES', {DISPLAY_UNIT: SERVICES[DISPLAY_UNIT]}), \
+         patch('gabbee.desktop_recovery.inspect_unit', return_value=current):
+        check_desktop_services(w, RecoveryReports(tmp_path))
+        check_desktop_services(w, RecoveryReports(tmp_path))
+    assert w.run.call_count == 2  # reset-failed, then one bounded restart
+    assert w.display_snapshot_responds.call_count == 3
+    assert not RecoveryReports(tmp_path).states[DISPLAY_UNIT]['blocked']
 
 
 def test_missing_settings_activates_once_and_verifies_owner(tmp_path):

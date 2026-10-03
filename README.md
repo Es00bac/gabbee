@@ -121,7 +121,9 @@ restart the KDE backend. Units inherit the activation environment published by t
 physical session supervisor before resident services start. Private test sessions
 cannot publish it. The KDE backend keeps its required KDE identity; runtime
 pins are deliberately avoided because they can retain a previous login's bus or
-display. A missing/unloaded unit's failed
+display. A new physical session process forces the selected portal pair to
+restart even when it reuses the old display name, then permits one bounded
+dictation reconnect despite a recovery pause from the prior logout. A missing/unloaded unit's failed
 `reset-failed` operation does not block recovery. It verifies that Gabbee owns a live shortcut portal session
 and reconnects the provider after a portal restart. It activates a missing
 provider, respects Voice's disabled switch, and defers restarts during recording,
@@ -135,6 +137,10 @@ power, the appearance portal, and missing Settings1 providers,
 with metadata-only incident delivery to the maintenance inbox on qinda. See
 [Recovery and backup operations](docs/recovery-operations.md) for boundaries,
 restart limits, report locations, and the private GitHub backup schedule.
+Display1 is probed through its parameterless snapshot method because its bus
+name and Peer.Ping may remain live while Settings cannot read it. Two misses
+from one service invocation trigger one bounded restart; snapshot contents go
+directly to the null device and never enter a report.
 
 The watcher never records, submits audio, retries failed dictation, or logs
 transcripts or credentials. A broken connection can also be repaired from the

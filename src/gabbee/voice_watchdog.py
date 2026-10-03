@@ -27,6 +27,7 @@ UNITS = ("plasma-xdg-desktop-portal-kde.service", "xdg-desktop-portal.service")
 NATIVE_BACKEND = "org.freedesktop.impl.portal.desktop.qindaqt"
 NATIVE_UNITS = ("xdg-desktop-portal-qindaqt.service", "xdg-desktop-portal.service")
 COMPOSITOR_KEY = "_gabbee_compositor"
+SESSION_KEY = "_gabbee_physical_session"
 ENV_KEYS = ("DBUS_SESSION_BUS_ADDRESS", "DISPLAY", "WAYLAND_DISPLAY",
             "XDG_RUNTIME_DIR", "XDG_CURRENT_DESKTOP", "XDG_SESSION_DESKTOP")
 
@@ -49,7 +50,8 @@ def desktop_environment() -> dict[str, str] | None:
                 continue
             if (proc / "comm").read_text().strip() != "qindaqt-session":
                 continue
-            parent = int((proc / "stat").read_text().rsplit(") ", 1)[1].split()[1])
+            fields = (proc / "stat").read_text().rsplit(") ", 1)[1].split()
+            parent = int(fields[1])
             args = process_arguments(parent)
             if Path(args[0]).name not in ("qindaqt-kwin", "kwin_wayland") or "--drm" not in args or "--virtual" in args:
                 continue
@@ -59,8 +61,13 @@ def desktop_environment() -> dict[str, str] | None:
             # AGENT-CONTRACT: bind recovery to the proven physical parent, not
             # XDG labels or whichever portal happens to be running. This private
             # selection marker is stripped before any environment is published.
+            # AGENT-GUARD: a replacement login can reuse the same DISPLAY and
+            # WAYLAND_DISPLAY; the process birth identifies its new portal
+            # generation without publishing this marker to activated services.
+            birth = fields[19] if len(fields) > 19 else str(proc.stat().st_mtime_ns)
             candidates.append({**{k: source.get(k, "") for k in ENV_KEYS},
-                               COMPOSITOR_KEY: Path(args[0]).name})
+                               COMPOSITOR_KEY: Path(args[0]).name,
+                               SESSION_KEY: f"{proc.name}:{birth}"})
         except (OSError, ValueError, IndexError):
             continue
     # Refuse to choose between multiple physical desktops belonging to one user.
@@ -73,6 +80,7 @@ class Watchdog:
         self.backend = NATIVE_BACKEND if native else BACKEND
         self.units = NATIVE_UNITS if native else UNITS
         self.desktop = {k: desktop[k] for k in ENV_KEYS if k in desktop}
+        self.session_generation = desktop.get(SESSION_KEY, "")
         self.env = dict(os.environ, **self.desktop)
         self.state_path = Path(desktop["XDG_RUNTIME_DIR"]) / "gabbee-voice-watchdog.json"
         self.reports = RecoveryReports()
@@ -104,6 +112,20 @@ class Watchdog:
         data = self.call(VOICE, "/org/qindaqt/Voice1", VOICE, "GetSnapshot")
         # Keep only operational fields. Never persist/log transcript contents.
         return {k: data[k]["data"] for k in ("state", "enabled", "reasonCode")}
+
+    def display_snapshot_responds(self) -> bool:
+        # AGENT-GUARD: discard the complete Display1 reply. Recovery needs only
+        # proof that the application-thread method answers; Peer.Ping can still
+        # succeed while GetSnapshot is stuck and Settings cannot connect.
+        try:
+            result = subprocess.run(
+                ("busctl", "--user", "--timeout=3", "call", "org.qindaqt.Display1",
+                 "/org/qindaqt/Display1", "org.qindaqt.Display1", "GetSnapshot"),
+                env=self.env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL, timeout=4)
+            return result.returncode == 0
+        except (OSError, subprocess.TimeoutExpired):
+            return False
 
     def restore_environment(self) -> None:
         current = dict(line.split("=", 1) for line in
@@ -186,7 +208,9 @@ class Watchdog:
             return
         peers = [self.owner(PORTAL), self.owner(self.backend)]
         changed = bool(previous.get("voice") == voice and previous.get("peers") != peers)
-        repair_portals = not all(self.portal_on_desktop(peer) for peer in peers)
+        session_changed = bool(self.session_generation and
+                               previous.get("session_generation") != self.session_generation)
+        repair_portals = session_changed or not all(self.portal_on_desktop(peer) for peer in peers)
         needs_rebind = changed or repair_portals or not voice
         if not needs_rebind:
             needs_rebind = not self.shortcut_session_present(voice)
@@ -194,10 +218,15 @@ class Watchdog:
         # pending after the utterance finishes. Cooldown bounds crash loops.
         if needs_rebind and snap and snap["state"] not in (1, 6):
             return
-        if needs_rebind and time.time() - previous.get("last_repair", 0) < 30:
+        if needs_rebind and not session_changed and time.time() - previous.get("last_repair", 0) < 30:
             return
         if needs_rebind:
-            generation = "|".join(peers) if voice and changed and not repair_portals else None
+            # AGENT-CONTRACT: a new physical login clears only a previous
+            # dictation transport pause, then receives one bounded recovery
+            # attempt from RecoveryReports. An old portal process with the
+            # same display name must not count as this login's backend.
+            generation = (self.session_generation if session_changed else
+                          "|".join(peers) if voice and changed and not repair_portals else None)
             if not self.reports.begin("dictation", {"voice_present": bool(voice),
                     "portal_missing_or_misdirected": repair_portals, "portal_owner_changed": changed},
                     dependency_generation=generation):
@@ -227,6 +256,7 @@ class Watchdog:
         else:
             self.reports.healthy("dictation")
         self.save_state({"voice": voice, "peers": peers,
+                         "session_generation": self.session_generation,
                          "last_repair": previous.get("last_repair", 0)})
 
 

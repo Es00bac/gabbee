@@ -1,9 +1,10 @@
 from pathlib import Path
+import subprocess
 from unittest.mock import Mock, patch
 
 import pytest
 
-from gabbee.voice_watchdog import (BACKEND, COMPOSITOR_KEY, NATIVE_BACKEND, NATIVE_UNITS,
+from gabbee.voice_watchdog import (BACKEND, COMPOSITOR_KEY, SESSION_KEY, NATIVE_BACKEND, NATIVE_UNITS,
                                   PORTAL, UNITS, VOICE, Watchdog, desktop_environment)
 
 
@@ -182,6 +183,27 @@ def test_repair_cooldown_bounds_repeated_failure():
     assert w.events == ["environment"]
 
 
+def test_new_physical_login_restarts_old_portals_even_with_the_same_display():
+    w = Harness(native=True)
+    w.session_generation = "64076:next-birth"
+    w.saved["session_generation"] = "11031:prior-birth"
+    w.saved["last_repair"] = 95
+    with patch("gabbee.voice_watchdog.time.time", return_value=100):
+        w.check()
+    assert ("systemctl", "--user", "restart", *NATIVE_UNITS) in w.events
+    assert "rebind" in w.events
+    assert w.reports.begin.call_args.kwargs["dependency_generation"] == w.session_generation
+    assert w.saved["session_generation"] == w.session_generation
+
+
+def test_matching_physical_login_does_not_restart_healthy_portals():
+    w = Harness(native=True)
+    w.session_generation = "64076:current-birth"
+    w.saved["session_generation"] = w.session_generation
+    w.check()
+    assert w.events == ["environment"]
+
+
 @pytest.mark.parametrize("state,enabled", [(3, True), (4, True), (1, False)])
 def test_restart_rechecks_state_immediately_before_signalling(state, enabled):
     w = Harness()
@@ -220,10 +242,13 @@ def test_physical_desktop_environment_excludes_secrets(tmp_path, compositor):
         assert env["WAYLAND_DISPLAY"] == "qindaqt-0"
         assert "PRIVATE_KEY" not in env
         assert env[COMPOSITOR_KEY] == compositor
+        assert env[SESSION_KEY].startswith("12:")
         with patch("gabbee.voice_watchdog.RecoveryReports"):
             watchdog = Watchdog(env)
         assert COMPOSITOR_KEY not in watchdog.desktop
         assert COMPOSITOR_KEY not in watchdog.env
+        assert SESSION_KEY not in watchdog.desktop
+        assert SESSION_KEY not in watchdog.env
         assert watchdog.backend == (NATIVE_BACKEND if compositor == "qindaqt-kwin" else BACKEND)
 
 
@@ -233,6 +258,15 @@ def test_snapshot_drops_transcript_fields():
                       {"state": 1, "enabled": True, "reasonCode": "ok",
                        "lastText": "private", "partialText": "private"}.items()}):
         assert w.snapshot() == {"state": 1, "enabled": True, "reasonCode": "ok"}
+
+
+def test_display_probe_discards_the_complete_snapshot(tmp_path):
+    w = Watchdog({"XDG_RUNTIME_DIR": str(tmp_path)})
+    with patch("gabbee.voice_watchdog.subprocess.run", return_value=Mock(returncode=0)) as run:
+        assert w.display_snapshot_responds()
+    assert run.call_args.args[0][-1] == "GetSnapshot"
+    assert run.call_args.kwargs["stdout"] == subprocess.DEVNULL
+    assert run.call_args.kwargs["stderr"] == subprocess.DEVNULL
 
 
 def test_unloaded_unit_reset_failure_does_not_prevent_restart():

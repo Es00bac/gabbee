@@ -21,6 +21,7 @@ SERVICES = {
     "qindaqt-power-service.service": "org.qindaqt.Power1",
     "xdg-desktop-portal-qindaqt.service": "org.freedesktop.impl.portal.desktop.qindaqt",
 }
+DISPLAY_UNIT = "qindaqt-display-service.service"
 FIELDS = ("LoadState", "ActiveState", "SubState", "Result", "NRestarts",
           "ExecMainStatus", "InvocationID", "ExecMainStartTimestampMonotonic")
 
@@ -40,12 +41,22 @@ def check_desktop_services(watchdog, reports) -> None:
         observed = {}
     for unit, name in SERVICES.items():
         try:
-            current = inspect_unit(watchdog, unit)
+            current = dict(inspect_unit(watchdog, unit))
             if current["LoadState"] in ("not-found", "masked", ""):
                 continue
             previous = observed.get(unit, {})
             owner = watchdog.owner(name)
-            if not owner:
+            probe_failures = 0
+            if unit == DISPLAY_UNIT and owner:
+                # AGENT-GUARD: an owned Display1 name and Peer.Ping can remain
+                # live when its Settings snapshot method stalls. Require two
+                # misses from one systemd invocation before bounded recovery.
+                if not watchdog.display_snapshot_responds():
+                    prior = (int(previous.get("snapshot_probe_failures") or 0)
+                             if previous.get("InvocationID") == current.get("InvocationID") else 0)
+                    probe_failures = min(2, prior + 1)
+                current["snapshot_probe_failures"] = probe_failures
+            if not owner or probe_failures:
                 reports.unhealthy(unit)
             # Observe systemd's own fast recovery, even if it happened between
             # polls. No raw journals are included in maintenance reports.
@@ -56,8 +67,10 @@ def check_desktop_services(watchdog, reports) -> None:
                 reports.unhealthy(unit)
                 reports.report(unit, "systemd automatic restart observed",
                                {"current": current, "previous": previous})
-            if owner:
+            if owner and not probe_failures:
                 reports.healthy(unit)
+            elif probe_failures == 1:
+                pass  # A transient topology operation is not a hung service.
             elif current["ActiveState"] not in ("activating", "deactivating"):
                 evidence = {"current": current, "previous": previous}
                 start = int(previous.get("ExecMainStartTimestampMonotonic") or 0)
@@ -78,6 +91,8 @@ def check_desktop_services(watchdog, reports) -> None:
                                 break
                             time.sleep(.2)
                         success = bool(watchdog.owner(name))
+                        if success and unit == DISPLAY_UNIT:
+                            success = watchdog.display_snapshot_responds()
                         reports.finish(unit, success, {"current": inspect_unit(watchdog, unit)})
                     except (RuntimeError, OSError, subprocess.TimeoutExpired) as exc:
                         reports.finish(unit, False, {"error_type": type(exc).__name__})
