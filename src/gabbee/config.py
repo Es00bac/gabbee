@@ -265,7 +265,12 @@ def load_config(paths: AppPaths | None = None) -> AppConfig:
         # remains fully supported.
         secret_api_key = None
 
-    default_provider = "mock"
+    # AGENT-GUARD: a QindaQt login can start Voice1 before PAM finishes
+    # unlocking Secret Service. Never turn a real dictation hotkey into the
+    # mock provider merely because the ElevenLabs key is briefly unavailable.
+    default_provider = ("whisper_local" if
+                        os.environ.get("XDG_CURRENT_DESKTOP", "").casefold() == "qindaqt"
+                        else "mock")
     if secret_api_key or _env_lookup(merged_env, "ELEVENLABS_API_KEY"):
         default_provider = "elevenlabs"
     if _env_lookup(merged_env, "GABBEE_VERTEX_PROJECT"):

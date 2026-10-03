@@ -97,6 +97,7 @@ gabbee-install-labwc
 This adds idempotent `F5` dictation and `F6` command bindings to `~/.config/labwc/rc.xml`, saves the original as `rc.xml.pre-gabbee`, installs Gabbee and IBus LXQt autostart entries, and reloads Labwc. The bindings call the running bar through `gabbee-control`; they do not require KDE or the GlobalShortcuts portal. `QT_IM_MODULE=ibus`, `GTK_IM_MODULE=ibus`, and `XMODIFIERS=@im=ibus` should be set in the session environment before launching target applications.
 
 The first-run wizard configures the provider credential, microphone, two shortcuts, output test, and IBus/AT-SPI/compositor status. New API keys go to Secret Service or the desktop keyring when available. Existing `.env` credentials continue to work and are not deleted automatically.
+On QindaQt, an early Voice1 activation before keyring unlock starts with the installed local Whisper provider; it never sends a mock transcript through the physical dictation shortcut. A later service activation selects ElevenLabs when its key is available.
 
 ## Configuration
 

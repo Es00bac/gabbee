@@ -56,6 +56,18 @@ class ConfigTests(unittest.TestCase):
 
             self.assertEqual(config.stt_provider, "mock")
 
+    def test_qindaqt_login_uses_local_speech_until_keyring_is_ready(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            paths = AppPaths(
+                config_dir=root / "config", state_dir=root / "state",
+                cache_dir=root / "cache", runtime_dir=root / "runtime",
+            )
+            with patch.dict(os.environ, {"GABBEE_ENV_FILE": str(root / "missing.env"),
+                                      "XDG_CURRENT_DESKTOP": "QindaQt"}, clear=True):
+                config = load_config(paths)
+            self.assertEqual(config.stt_provider, "whisper_local")
+
     def test_wallet_key_is_used_when_no_explicit_key_is_configured(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
