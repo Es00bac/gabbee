@@ -1,3 +1,4 @@
+import os
 from pathlib import Path
 import subprocess
 from unittest.mock import Mock, patch
@@ -163,6 +164,29 @@ def test_protected_native_portal_uses_exact_systemd_main_pid():
         assert not w.portal_on_desktop(":1.3")
 
 
+def test_protected_native_portal_accepts_only_current_physical_session_child():
+    w = Watchdog({"XDG_RUNTIME_DIR": "/tmp", "DISPLAY": ":1",
+                  "WAYLAND_DISPLAY": "qindaqt-0", COMPOSITOR_KEY: "qindaqt-kwin",
+                  SESSION_KEY: "64076:current-birth"})
+    with patch.object(w, "bus_call", return_value=77879), \
+         patch("gabbee.voice_watchdog.process_environment", side_effect=PermissionError), \
+         patch("gabbee.voice_watchdog.process_arguments",
+               return_value=["/usr/libexec/xdg-desktop-portal-qindaqt"]), \
+         patch("gabbee.voice_watchdog.Path.stat", return_value=type("Owner", (), {"st_uid": os.getuid()})()), \
+         patch("gabbee.voice_watchdog.process_parent_and_birth",
+               side_effect=[(64076, "portal-birth"), (1000, "current-birth")]) as lineage, \
+         patch.object(w, "run") as run:
+        assert w.portal_on_desktop(":1.3")
+        assert lineage.call_count == 2
+        run.assert_not_called()
+    with patch("gabbee.voice_watchdog.process_arguments",
+               return_value=["/usr/libexec/xdg-desktop-portal-qindaqt"]), \
+         patch("gabbee.voice_watchdog.Path.stat", return_value=type("Owner", (), {"st_uid": os.getuid()})()), \
+         patch("gabbee.voice_watchdog.process_parent_and_birth",
+               side_effect=[(64076, "portal-birth"), (1000, "reused-birth")]):
+        assert not w.native_session_portal(77879)
+
+
 def test_readable_portal_with_wrong_display_is_not_accepted_by_pid():
     w = Watchdog({"XDG_RUNTIME_DIR": "/tmp", "DISPLAY": ":1",
                   "WAYLAND_DISPLAY": "qindaqt-0", COMPOSITOR_KEY: "qindaqt-kwin"})
@@ -194,6 +218,30 @@ def test_new_physical_login_restarts_old_portals_even_with_the_same_display():
     assert "rebind" in w.events
     assert w.reports.begin.call_args.kwargs["dependency_generation"] == w.session_generation
     assert w.saved["session_generation"] == w.session_generation
+
+
+def test_new_physical_login_keeps_already_replaced_native_portal_pair():
+    w = Harness(native=True)
+    w.session_generation = "77836:current-birth"
+    w.saved["session_generation"] = "64076:prior-birth"
+    w.owners[VOICE] = ":1.9"
+    w.owners[PORTAL] = ":1.7"
+    w.owners[w.backend] = ":1.8"
+    w.check()
+    assert w.events == ["environment"]
+    assert w.saved["session_generation"] == w.session_generation
+
+
+def test_new_physical_login_restarts_only_frontend_retained_from_old_session():
+    w = Harness(native=True)
+    w.session_generation = "77836:current-birth"
+    w.saved["session_generation"] = "64076:prior-birth"
+    w.owners[VOICE] = ":1.9"
+    w.owners[w.backend] = ":1.8"
+    w.check()
+    assert ("systemctl", "--user", "restart", "xdg-desktop-portal.service") in w.events
+    assert not any(isinstance(e, tuple) and "restart" in e and
+                   "xdg-desktop-portal-qindaqt.service" in e for e in w.events)
 
 
 def test_matching_physical_login_does_not_restart_healthy_portals():
@@ -326,8 +374,8 @@ def test_repair_is_bound_to_physical_compositor_backend_and_units(native):
     w.owners[selected] = ""
     w.owner = Mock(wraps=w.owner)
     w.check()
-    assert ("systemctl", "--user", "restart", *units) in w.events
-    assert [("systemctl", "--user", "reset-failed", unit) for unit in units] == [
+    assert ("systemctl", "--user", "restart", units[0]) in w.events
+    assert [("systemctl", "--user", "reset-failed", units[0])] == [
         event for event in w.events if isinstance(event, tuple) and "reset-failed" in event]
     assert all(call.args[0] != other for call in w.owner.call_args_list)
     assert w.saved["peers"] == [":1.7", ":1.8"]

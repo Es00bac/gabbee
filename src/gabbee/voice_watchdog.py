@@ -42,6 +42,11 @@ def process_arguments(pid: int) -> list[str]:
     return [s.decode() for s in Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0") if s]
 
 
+def process_parent_and_birth(pid: int) -> tuple[int, str]:
+    fields = Path(f"/proc/{pid}/stat").read_text().rsplit(") ", 1)[1].split()
+    return int(fields[1]), fields[19]
+
+
 def desktop_environment() -> dict[str, str] | None:
     candidates = []
     for proc in Path("/proc").glob("[0-9]*"):
@@ -144,12 +149,31 @@ class Watchdog:
             if self.backend != NATIVE_BACKEND:
                 raise
             # AGENT-CONTRACT: the native portal intentionally blocks /proc
-            # environ reads. Its D-Bus owner must be the systemd service's
-            # exact MainPID; do not weaken the portal's process protection.
+            # environ reads. The physical session now starts the backend as
+            # its direct child; accept only that proven generation or the
+            # exact systemd MainPID used by older session compositions.
+            if self.native_session_portal(pid):
+                return True
             main_pid = self.run("systemctl", "--user", "show", "--property=MainPID",
                                 "--value", "xdg-desktop-portal-qindaqt.service")
             return main_pid.strip() == str(pid)
         return all(env.get(k, "") == self.desktop[k] for k in ("DISPLAY", "WAYLAND_DISPLAY"))
+
+    def native_session_portal(self, pid: int) -> bool:
+        if not self.session_generation:
+            return False
+        try:
+            session_pid_text, birth = self.session_generation.split(":", 1)
+            session_pid = int(session_pid_text)
+            if (Path(f"/proc/{pid}").stat().st_uid != os.getuid() or
+                    Path(f"/proc/{session_pid}").stat().st_uid != os.getuid() or
+                    Path(process_arguments(pid)[0]).name != "xdg-desktop-portal-qindaqt"):
+                return False
+            parent, _ = process_parent_and_birth(pid)
+            _, current_birth = process_parent_and_birth(session_pid)
+            return parent == session_pid and current_birth == birth
+        except (OSError, ValueError, IndexError):
+            return False
 
     def shortcut_session_present(self, voice_owner: str) -> bool:
         pid = self.bus_call("GetConnectionUnixProcessID", voice_owner)
@@ -210,7 +234,15 @@ class Watchdog:
         changed = bool(previous.get("voice") == voice and previous.get("peers") != peers)
         session_changed = bool(self.session_generation and
                                previous.get("session_generation") != self.session_generation)
-        repair_portals = session_changed or not all(self.portal_on_desktop(peer) for peer in peers)
+        prior_peers = previous.get("peers") or []
+        # A fresh login may already own a protected native backend and a new
+        # frontend. Restart only peers that survived the previous generation
+        # or are actually missing/misdirected; never collide with its child.
+        repair_units = [unit for index, unit in enumerate(self.units)
+                        if (not self.portal_on_desktop(peers[1 - index]) or
+                            (session_changed and len(prior_peers) > 1 - index and
+                             prior_peers[1 - index] == peers[1 - index]))]
+        repair_portals = bool(repair_units)
         needs_rebind = changed or repair_portals or not voice
         if not needs_rebind:
             needs_rebind = not self.shortcut_session_present(voice)
@@ -236,9 +268,9 @@ class Watchdog:
         if repair_portals:
             # reset-failed returns nonzero for an already unloaded unit. That
             # is not a reason to skip the start that would load it again.
-            for unit in self.units:
+            for unit in repair_units:
                 self.run("systemctl", "--user", "reset-failed", unit, check=False)
-            self.run("systemctl", "--user", "restart", *self.units, timeout=35)
+            self.run("systemctl", "--user", "restart", *repair_units, timeout=35)
             print("Restored desktop portal services.", flush=True)
         if needs_rebind:
             if voice:

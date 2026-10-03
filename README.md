@@ -121,8 +121,10 @@ restart the KDE backend. Units inherit the activation environment published by t
 physical session supervisor before resident services start. Private test sessions
 cannot publish it. The KDE backend keeps its required KDE identity; runtime
 pins are deliberately avoided because they can retain a previous login's bus or
-display. A new physical session process forces the selected portal pair to
-restart even when it reuses the old display name, then permits one bounded
+display. A new physical session process restarts only portal owners retained
+from the prior login or missing from the current one. A protected native backend
+started directly by the proven physical session is already current and must not
+be replaced by the user unit. A changed dependency still permits one bounded
 dictation reconnect despite a recovery pause from the prior logout. A missing/unloaded unit's failed
 `reset-failed` operation does not block recovery. It verifies that Gabbee owns a live shortcut portal session
 and reconnects the provider after a portal restart. It activates a missing
