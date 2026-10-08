@@ -1,0 +1,53 @@
+"""One deadline for Secret Service replies and native prompt completion.
+
+This adapter does not persist anything. Secret Service owns persistence and
+unlock UI; all callers must execute this potentially blocking I/O off the
+Qt main loop. A UI timeout is not proof that kernel I/O was interrupted.
+"""
+from __future__ import annotations
+import time
+from collections.abc import Callable
+
+OPERATION_SECONDS = 15.0
+
+class DeadlineConnection:
+    def __init__(self, connection, *, deadline: float,
+                 clock: Callable[[], float] = time.monotonic):
+        self._connection = connection
+        self._deadline = deadline
+        self._clock = clock
+
+    def remaining(self, requested: float | None = None) -> float:
+        value = self._deadline - self._clock()
+        if value <= 0:
+            raise TimeoutError("Secret Service operation deadline expired")
+        return value if requested is None else min(value, requested)
+
+    def send_and_get_reply(self, message, *, timeout=None):
+        return self._connection.send_and_get_reply(
+            message, timeout=self.remaining(timeout))
+
+    def recv_until_filtered(self, queue, *, timeout=None):
+        return self._connection.recv_until_filtered(
+            queue, timeout=self.remaining(timeout))
+
+    def filter(self, rule):
+        return self._connection.filter(rule)
+
+    def close(self):
+        self._connection.close()
+
+def open_bounded_connection():
+    # SecretStorage.dbus_init() adds match rules before a caller can set its
+    # deadline. Build the same session connection with the deadline in place.
+    from jeepney.io.blocking import open_dbus_connection
+    import secretstorage
+    deadline = time.monotonic() + OPERATION_SECONDS
+    connection = DeadlineConnection(open_dbus_connection(auth_timeout=1.0),
+                                    deadline=deadline)
+    try:
+        secretstorage.add_match_rules(connection)
+    except Exception:
+        connection.close()
+        raise
+    return connection

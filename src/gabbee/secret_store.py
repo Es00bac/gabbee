@@ -8,31 +8,51 @@ ACCOUNT = "elevenlabs-api-key"
 ATTRIBUTES = {"application": "gabbee", "provider": "elevenlabs", "kind": "api-key"}
 
 
-def _collection():
+def _collection(*, allow_prompt: bool = False):
     if not os.environ.get("DBUS_SESSION_BUS_ADDRESS"):
         return None
+    connection = None
     try:
         import secretstorage
+        from .qindaqt_voice_configuration_storage import open_bounded_connection
 
-        connection = secretstorage.dbus_init()
+        connection = open_bounded_connection()
         collection = secretstorage.get_default_collection(connection)
         if collection.is_locked():
-            unlocked, _prompted = collection.unlock()
-            if not unlocked and collection.is_locked():
+            # AGENT-GUARD: startup discovery must never force an unlock prompt.
+            # Explicit Save/Reload may delegate to Secret Service's native UI.
+            # SecretStorage3.5 returns DISMISSED bool, not an (unlocked, prompted)
+            # tuple: False is success and lock readback remains authoritative.
+            if not allow_prompt:
+                connection.close()
+                return None
+            dismissed = collection.unlock(timeout=connection.remaining())
+            if dismissed or collection.is_locked():
+                connection.close()
                 return None
         return collection
     except Exception:
+        if connection is not None:
+            connection.close()
         return None
 
 
-def load_api_key() -> str | None:
+def _close_collection(collection) -> None:
+    if collection is not None:
+        collection.connection.close()
+
+
+def load_api_key(*, allow_prompt: bool = False) -> str | None:
     """Read a new-style key from Secret Service without touching legacy .env."""
 
-    collection = _collection()
+    collection = _collection(allow_prompt=allow_prompt)
     if collection is None:
         return None
     try:
         items = collection.search_items(ATTRIBUTES)
+        # Duplicate matching items cannot establish one authoritative key.
+        if len(items) != 1:
+            return None
         for item in items:
             if item.is_locked():
                 continue
@@ -41,6 +61,8 @@ def load_api_key() -> str | None:
                 return secret
     except Exception:
         return None
+    finally:
+        _close_collection(collection)
     return None
 
 
@@ -50,7 +72,7 @@ def save_api_key(api_key: str) -> bool:
     api_key = api_key.strip()
     if not api_key:
         raise ValueError("API key cannot be empty.")
-    collection = _collection()
+    collection = _collection(allow_prompt=True)
     if collection is None:
         return False
     try:
@@ -62,4 +84,6 @@ def save_api_key(api_key: str) -> bool:
         )
     except Exception:
         return False
+    finally:
+        _close_collection(collection)
     return True
