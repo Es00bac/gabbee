@@ -14,6 +14,7 @@ dependencies = [
   "requests>=2.31",
   "websockets>=14.0",
   "SecretStorage>=3.3; sys_platform == 'linux'",
+  "jeepney>=0.9; sys_platform == 'linux'",
   # gabbee.ui.global_shortcuts imports dbus at module scope, and main_bar
   # imports that module, so a clean install fails at import without it.
   "dbus-python>=1.3; sys_platform == 'linux'",

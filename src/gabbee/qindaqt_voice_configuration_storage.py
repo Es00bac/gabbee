@@ -51,10 +51,23 @@ def open_bounded_connection(*, deadline=None):
         return value
 
     class OpeningConnection(DBusConnection):
+        def __init__(self, sock):
+            self._hello_deadline = min(deadline, time.monotonic() + 1.0)
+            super().__init__(sock)
+            self._hello_deadline = None
+
+        def io_remaining(self):
+            value = remaining()
+            if self._hello_deadline is not None:
+                value = min(value, self._hello_deadline - time.monotonic())
+            if value <= 0:
+                raise TimeoutError("Secret Service operation deadline expired")
+            return value
+
         def send_message(self, message, serial=None):
             # Jeepney times receives but its sendall otherwise blocks forever.
             # Apply the same total operation budget to Hello and every send.
-            self.sock.settimeout(remaining())
+            self.sock.settimeout(self.io_remaining())
             return super().send_message(message, serial=serial)
 
         send = send_message
@@ -62,10 +75,8 @@ def open_bounded_connection(*, deadline=None):
         # DBusConnection.__init__ sends Hello before a facade can wrap it.
         # Override that same public reply method during construction as well.
         def send_and_get_reply(self, message, *, timeout=None):
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise TimeoutError("Secret Service operation deadline expired")
-            bound = remaining if timeout is None else min(remaining, timeout)
+            available = self.io_remaining()
+            bound = available if timeout is None else min(available, timeout)
             return super().send_and_get_reply(message, timeout=bound)
 
     socket = prep_socket(get_bus("SESSION"), False, timeout=min(1.0, remaining()))
