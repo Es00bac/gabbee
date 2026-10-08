@@ -44,7 +44,21 @@ def open_bounded_connection(*, deadline=None):
     import secretstorage
     deadline = deadline if deadline is not None else time.monotonic() + OPERATION_SECONDS
 
+    def remaining():
+        value = deadline - time.monotonic()
+        if value <= 0:
+            raise TimeoutError("Secret Service operation deadline expired")
+        return value
+
     class OpeningConnection(DBusConnection):
+        def send_message(self, message, serial=None):
+            # Jeepney times receives but its sendall otherwise blocks forever.
+            # Apply the same total operation budget to Hello and every send.
+            self.sock.settimeout(remaining())
+            return super().send_message(message, serial=serial)
+
+        send = send_message
+
         # DBusConnection.__init__ sends Hello before a facade can wrap it.
         # Override that same public reply method during construction as well.
         def send_and_get_reply(self, message, *, timeout=None):
@@ -54,7 +68,7 @@ def open_bounded_connection(*, deadline=None):
             bound = remaining if timeout is None else min(remaining, timeout)
             return super().send_and_get_reply(message, timeout=bound)
 
-    socket = prep_socket(get_bus("SESSION"), False, timeout=1.0)
+    socket = prep_socket(get_bus("SESSION"), False, timeout=min(1.0, remaining()))
     try:
         raw = OpeningConnection(socket)
     except Exception:

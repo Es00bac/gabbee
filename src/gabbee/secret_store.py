@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+from itertools import islice
 
 
 SERVICE_NAME = "Gabbee"
@@ -17,7 +18,10 @@ def _collection(*, allow_prompt: bool = False, deadline=None):
         from .qindaqt_voice_configuration_storage import open_bounded_connection
 
         connection = open_bounded_connection(deadline=deadline)
-        collection = secretstorage.get_default_collection(connection)
+        # Passive startup must not call get_default_collection: that helper
+        # creates a missing default collection and can display a prompt.
+        collection = (secretstorage.get_default_collection(connection) if allow_prompt
+                      else secretstorage.Collection(connection))
         if collection.is_locked():
             # AGENT-GUARD: startup discovery must never force an unlock prompt.
             # Explicit Save/Reload may delegate to Secret Service's native UI.
@@ -49,7 +53,7 @@ def load_api_key(*, allow_prompt: bool = False, deadline=None) -> str | None:
     if collection is None:
         return None
     try:
-        items = collection.search_items(ATTRIBUTES)
+        items = list(islice(collection.search_items(ATTRIBUTES), 2))
         # Duplicate matching items cannot establish one authoritative key.
         if len(items) != 1:
             return None

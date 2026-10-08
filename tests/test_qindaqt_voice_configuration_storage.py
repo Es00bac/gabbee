@@ -4,7 +4,7 @@ import types
 import unittest
 from unittest.mock import patch
 from gabbee import secret_store
-from gabbee.qindaqt_voice_configuration_storage import DeadlineConnection
+from gabbee.qindaqt_voice_configuration_storage import DeadlineConnection, open_bounded_connection
 
 class Connection:
     def __init__(self):
@@ -37,12 +37,70 @@ class Collection:
 
 class SecureStorageTests(unittest.TestCase):
     def collection(self, item, *, allow_prompt):
-        library = types.SimpleNamespace(get_default_collection=lambda conn: item)
+        library = types.SimpleNamespace(get_default_collection=lambda conn: item, Collection=lambda conn: item)
         with patch.dict(os.environ, {"DBUS_SESSION_BUS_ADDRESS": "unix:path=/nonexistent"}), \
              patch.dict(sys.modules, {"secretstorage": library}), \
              patch("gabbee.qindaqt_voice_configuration_storage.open_bounded_connection",
                    return_value=item.connection):
             return secret_store._collection(allow_prompt=allow_prompt)
+
+    def test_generator_search_reads_one_item_and_closes(self):
+        item = types.SimpleNamespace(is_locked=lambda: False,
+                                     get_secret=lambda: b"test-only-dummy-key")
+        collection = types.SimpleNamespace(connection=Connection(),
+            search_items=lambda _attributes: (value for value in [item]))
+        with patch("gabbee.secret_store._collection", return_value=collection):
+            self.assertEqual(secret_store.load_api_key(), "test-only-dummy-key")
+        self.assertTrue(collection.connection.closed)
+
+    def test_duplicate_generator_is_bounded_and_never_reads_secret(self):
+        def items(_attributes):
+            yield object()
+            yield object()
+            self.fail("duplicate search must stop at two")
+        collection = types.SimpleNamespace(connection=Connection(), search_items=items)
+        with patch("gabbee.secret_store._collection", return_value=collection):
+            self.assertIsNone(secret_store.load_api_key())
+        self.assertTrue(collection.connection.closed)
+
+    def test_missing_default_at_startup_never_creates_or_prompts(self):
+        connection = Connection()
+        def missing(_connection):
+            raise RuntimeError("missing default")
+        library = types.SimpleNamespace(Collection=missing,
+            get_default_collection=lambda _conn: self.fail("startup creation or prompt"))
+        with patch.dict(os.environ, {"DBUS_SESSION_BUS_ADDRESS": "unix:path=/nonexistent"}), \
+             patch.dict(sys.modules, {"secretstorage": library}), \
+             patch("gabbee.qindaqt_voice_configuration_storage.open_bounded_connection", return_value=connection):
+            self.assertIsNone(secret_store.load_api_key())
+        self.assertTrue(connection.closed)
+
+    def test_expired_deadline_never_opens_socket(self):
+        with patch("gabbee.qindaqt_voice_configuration_storage.time.monotonic", return_value=5), \
+             patch("jeepney.io.blocking.prep_socket", side_effect=AssertionError("expired socket open")):
+            with self.assertRaises(TimeoutError):
+                open_bounded_connection(deadline=4)
+
+    def test_socket_send_and_hello_share_remaining_deadline(self):
+        timeouts = []
+        socket = types.SimpleNamespace(settimeout=timeouts.append, close=lambda: None)
+        class Raw:
+            def __init__(self, sock):
+                self.sock = sock
+                self.send_message("Hello")
+            def send_message(self, _message, serial=None):
+                return None
+            def close(self):
+                pass
+        with patch("gabbee.qindaqt_voice_configuration_storage.time.monotonic", return_value=4), \
+             patch("jeepney.io.blocking.DBusConnection", Raw), \
+             patch("jeepney.io.blocking.get_bus", return_value="unused"), \
+             patch("jeepney.io.blocking.prep_socket", return_value=socket) as prep, \
+             patch("secretstorage.add_match_rules", lambda conn: conn._connection.send_message("AddMatch")):
+            connection = open_bounded_connection(deadline=4.5)
+            connection.close()
+        prep.assert_called_once_with("unused", False, timeout=0.5)
+        self.assertEqual(timeouts, [0.5, 0.5])
 
     def test_startup_does_not_prompt(self):
         item = Collection()

@@ -129,7 +129,7 @@ class QindaQtVoiceConfigurationService(QObject):
             return result(request, self._revision, operation, Status.BUSY, "busy")
         generation, copied = reservation
         message.setDelayedReply(True)
-        self._pending = (request, operation, generation, message)
+        self._pending = (request, operation, generation, QDBusMessage(message))
         self._status = "busy"
         self._publish()
         future = self._executor.submit(prepare, copied, operation, key,

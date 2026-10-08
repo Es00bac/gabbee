@@ -82,8 +82,9 @@ class LifetimeTests(unittest.TestCase):
         self.service.close()
 
     def submit(self):
-        return self.service._submit(1, self.service._revision,
-                                    Operation.RELOAD_CREDENTIALS, None, Message())
+        with patch("gabbee.qindaqt_voice_configuration.QDBusMessage", lambda message: message):
+            return self.service._submit(1, self.service._revision,
+                                        Operation.RELOAD_CREDENTIALS, None, Message())
 
     def settle(self, prepared):
         self.service._settled((self.service._pending[2], prepared))
