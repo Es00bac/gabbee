@@ -40,11 +40,27 @@ class DeadlineConnection:
 def open_bounded_connection():
     # SecretStorage.dbus_init() adds match rules before a caller can set its
     # deadline. Build the same session connection with the deadline in place.
-    from jeepney.io.blocking import open_dbus_connection
+    from jeepney.io.blocking import DBusConnection, get_bus, prep_socket
     import secretstorage
     deadline = time.monotonic() + OPERATION_SECONDS
-    connection = DeadlineConnection(open_dbus_connection(auth_timeout=1.0),
-                                    deadline=deadline)
+
+    class OpeningConnection(DBusConnection):
+        # DBusConnection.__init__ sends Hello before a facade can wrap it.
+        # Override that same public reply method during construction as well.
+        def send_and_get_reply(self, message, *, timeout=None):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("Secret Service operation deadline expired")
+            bound = remaining if timeout is None else min(remaining, timeout)
+            return super().send_and_get_reply(message, timeout=bound)
+
+    socket = prep_socket(get_bus("SESSION"), False, timeout=1.0)
+    try:
+        raw = OpeningConnection(socket)
+    except Exception:
+        socket.close()
+        raise
+    connection = DeadlineConnection(raw, deadline=deadline)
     try:
         secretstorage.add_match_rules(connection)
     except Exception:
