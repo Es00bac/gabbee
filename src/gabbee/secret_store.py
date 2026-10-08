@@ -8,7 +8,7 @@ ACCOUNT = "elevenlabs-api-key"
 ATTRIBUTES = {"application": "gabbee", "provider": "elevenlabs", "kind": "api-key"}
 
 
-def _collection(*, allow_prompt: bool = False):
+def _collection(*, allow_prompt: bool = False, deadline=None):
     if not os.environ.get("DBUS_SESSION_BUS_ADDRESS"):
         return None
     connection = None
@@ -16,7 +16,7 @@ def _collection(*, allow_prompt: bool = False):
         import secretstorage
         from .qindaqt_voice_configuration_storage import open_bounded_connection
 
-        connection = open_bounded_connection()
+        connection = open_bounded_connection(deadline=deadline)
         collection = secretstorage.get_default_collection(connection)
         if collection.is_locked():
             # AGENT-GUARD: startup discovery must never force an unlock prompt.
@@ -42,10 +42,10 @@ def _close_collection(collection) -> None:
         collection.connection.close()
 
 
-def load_api_key(*, allow_prompt: bool = False) -> str | None:
+def load_api_key(*, allow_prompt: bool = False, deadline=None) -> str | None:
     """Read a new-style key from Secret Service without touching legacy .env."""
 
-    collection = _collection(allow_prompt=allow_prompt)
+    collection = _collection(allow_prompt=allow_prompt, deadline=deadline)
     if collection is None:
         return None
     try:
@@ -66,13 +66,13 @@ def load_api_key(*, allow_prompt: bool = False) -> str | None:
     return None
 
 
-def save_api_key(api_key: str) -> bool:
+def save_api_key(api_key: str, *, deadline=None) -> bool:
     """Save a key to KDE Wallet/Secret Service, replacing Gabbee's prior item."""
 
     api_key = api_key.strip()
     if not api_key:
         raise ValueError("API key cannot be empty.")
-    collection = _collection(allow_prompt=True)
+    collection = _collection(allow_prompt=True, deadline=deadline)
     if collection is None:
         return False
     try:

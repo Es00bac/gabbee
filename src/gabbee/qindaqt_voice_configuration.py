@@ -8,7 +8,7 @@ real settlement. Shutdown discards completion and never promises I/O abortion.
 from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor
 from PyQt6.QtCore import QObject, QTimer, pyqtClassInfo, pyqtSignal, pyqtSlot
-from PyQt6.QtDBus import QDBusConnection, QDBusMessage
+from PyQt6.QtDBus import QDBusConnection, QDBusMessage, QDBusServiceWatcher
 from .qindaqt_voice_configuration_wire import (
     INTERFACE_NAME, OBJECT_PATH, ConfigurationSnapshot, Operation, Status,
     identifier, result, valid_identity, valid_key)
@@ -40,6 +40,7 @@ class QindaQtVoiceConfigurationService(QObject):
         self._timer.timeout.connect(self._timeout)
         self._pending = None
         self._open = False
+        self._owner_watcher = None
         self._revision = 1
         self._status = "reload_required" if not config.secret_api_key else "ready"
         self._payload = self._compose()
@@ -76,8 +77,18 @@ class QindaQtVoiceConfigurationService(QObject):
                    | QDBusConnection.RegisterOption.ExportAllSignals)
         self._open = self.connection.registerObject(OBJECT_PATH, self, options)
         if self._open:
+            self._owner_watcher = QDBusServiceWatcher(
+                "org.qindaqt.Voice1", self.connection,
+                QDBusServiceWatcher.WatchModeFlag.WatchForOwnerChange, self)
+            self._owner_watcher.serviceOwnerChanged.connect(self._owner_changed)
             self.controller.add_listener(self._observe)
         return self._open
+
+    def _owner_changed(self, _name, _old, new):
+        # AGENT-GUARD: this optional export is valid only while this exact
+        # connection owns Voice1. Owner loss withdraws replies, not reservation.
+        if new != self.connection.baseService():
+            self.close()
 
     def _observe(self, _snapshot):
         self._relay.changed.emit()
@@ -86,6 +97,8 @@ class QindaQtVoiceConfigurationService(QObject):
         if self._open:
             self.connection.unregisterObject(OBJECT_PATH)
         self._open = False
+        if self._owner_watcher is not None:
+            self._owner_watcher.setWatchedServices([])
         self._timer.stop()
         # No replay or forced thread interruption; worker still holds its reservation.
         self._executor.shutdown(wait=False, cancel_futures=False)

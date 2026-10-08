@@ -245,3 +245,27 @@ Diagnostics record categories and timings, not audio or transcript contents. Exp
 ## License
 
 Gabbee is licensed under GPL-3.0. See [LICENSE](LICENSE).
+
+
+### QindaQt secure Voice credentials
+
+Headless QindaQt mode exports optional `org.qindaqt.VoiceConfiguration1` on the
+same connection that owns Voice1. Settings provides masked ElevenLabs key entry
+and **Reload saved key** for keys that became available after startup. The
+provider stores and reloads through Secret Service, without `.env` fallback on
+this route. Startup remains noninteractive; deliberate Save/Reload may invoke
+the native keyring prompt. Environment keys retain precedence and are reported
+as overrides; snapshots never expose key material.
+
+One copied worker operation reserves dictation and retry until actual settlement.
+Save and reload share a bounded 15-second storage deadline. Owner loss or UI
+timeout never causes replay or releases the reservation early. Main-thread
+completion checks generation and idle state before replacing the engine; failed
+reload keeps the previous engine. Saved-but-reload-failed is a distinct outcome.
+Configured provider, effective engine/last fallback and cached credential source
+are separate metadata. Availability does not prove account authentication.
+
+Injected tests: `PYTHONPATH=src python3 -m unittest discover -s tests -p
+"test_qindaqt_voice_configuration_*.py"`. These tests use dummy keys and fake
+secure-store/API/recorder ports; installed native prompting and audio delivery
+remain separate qualification.

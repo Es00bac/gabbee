@@ -334,6 +334,7 @@ class GabbeeController:
                 raise RuntimeError("Voice configuration is busy")
             manual_profile = self.profile_manager.manual_override
             self.transcriber = build_transcriber(self.config)
+            self.effective_voice_provider = getattr(self.transcriber, "provider_name", "unresolved")
             self.advanced_config = load_advanced_config(self.config.paths.advanced_config_file)
             self.profile_manager = ProfileManager(self.advanced_config)
             if manual_profile and self.profile_manager.by_name(manual_profile) is not None:
@@ -1384,6 +1385,8 @@ class GabbeeController:
         if not self._failed_chain:
             return False
         with self._queue_condition:
+            if self.credential_configuration_busy or self._shutting_down:
+                return False
             self._pending_jobs[0:0] = self._failed_chain
             self._failed_chain = []
             self.state = ControllerState.TRANSCRIBING

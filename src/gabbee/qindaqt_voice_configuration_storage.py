@@ -37,12 +37,12 @@ class DeadlineConnection:
     def close(self):
         self._connection.close()
 
-def open_bounded_connection():
+def open_bounded_connection(*, deadline=None):
     # SecretStorage.dbus_init() adds match rules before a caller can set its
     # deadline. Build the same session connection with the deadline in place.
     from jeepney.io.blocking import DBusConnection, get_bus, prep_socket
     import secretstorage
-    deadline = time.monotonic() + OPERATION_SECONDS
+    deadline = deadline if deadline is not None else time.monotonic() + OPERATION_SECONDS
 
     class OpeningConnection(DBusConnection):
         # DBusConnection.__init__ sends Hello before a facade can wrap it.

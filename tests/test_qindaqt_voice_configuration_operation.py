@@ -11,7 +11,7 @@ class OperationTests(unittest.TestCase):
                                  env=lambda _name: override)
         return prepare(config, operation, KEY,
                        load=load or (lambda **_kw: KEY),
-                       save=save or (lambda _key: True),
+                       save=save or (lambda _key, **_kw: True),
                        build=build or (lambda cfg: ("engine", cfg.secret_api_key, cfg.env("ELEVENLABS_API_KEY"))))
 
     def test_reload_existing_saved_key_without_reentry(self):
@@ -20,7 +20,7 @@ class OperationTests(unittest.TestCase):
     def test_save_failure_does_not_read_or_build(self):
         poison = lambda **_kw: self.fail("read after failed save")
         result = self.run_operation(operation=Operation.SAVE_ELEVENLABS_KEY,
-                                    save=lambda _key: False, load=poison)
+                                    save=lambda _key, **_kw: False, load=poison)
         self.assertEqual(result.reason, "keyring_unavailable")
         self.assertIsNone(result.engine)
 
@@ -51,10 +51,23 @@ class OperationTests(unittest.TestCase):
         self.assertEqual(self.run_operation(override="dummy-environment-key").engine[2],
                          "dummy-environment-key")
 
+    def test_save_and_read_share_one_deadline(self):
+        deadlines = []
+        def save(_key, *, deadline):
+            deadlines.append(deadline)
+            return True
+        def load(*, deadline, allow_prompt):
+            deadlines.append(deadline)
+            self.assertTrue(allow_prompt)
+            return KEY
+        self.run_operation(operation=Operation.SAVE_ELEVENLABS_KEY, save=save, load=load)
+        self.assertEqual(len(deadlines), 2)
+        self.assertEqual(deadlines[0], deadlines[1])
+
     def test_invalid_key_never_reaches_store(self):
         config = SimpleNamespace(stt_provider="elevenlabs")
         result = prepare(config, Operation.SAVE_ELEVENLABS_KEY, "bad key",
-                         save=lambda _key: self.fail("invalid key store"), load=None, build=None)
+                         save=lambda _key, **_kw: self.fail("invalid key store"), load=None, build=None)
         self.assertEqual(result.reason, "invalid_key")
 
 if __name__ == "__main__":
