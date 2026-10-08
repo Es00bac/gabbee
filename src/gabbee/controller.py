@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 import inspect
+from dataclasses import replace
 import os
 import sys
 import threading
@@ -203,6 +204,7 @@ class GabbeeController:
         self.sounds = sounds or NullFeedbackSounds()
         self.recorder = recorder or PipeWireRecorder(sample_rate=config.sample_rate)
         self.transcriber = transcriber or build_transcriber(config)
+        self.effective_voice_provider = getattr(self.transcriber, "provider_name", "unresolved")
         # AGENT-NOTE: a caller that injects its own transcriber owns the whole
         # provider chain (tests, embedders), so the offline fallback is then
         # only what it injects too. Otherwise it comes from settings, and it
@@ -292,12 +294,44 @@ class GabbeeController:
         self._continuation_seconds = 3.0
         self._chain_settle_seconds = 0.05
         self._shutting_down = False
+        self._credential_generation = 0
+        self.credential_configuration_busy = False
         self._screen_grid: RecursiveScreenGrid | None = None
         self._pending_selection_action: Action | None = None
         self._numbered_windows: dict[int, AppContext] = {}
 
+    def begin_credential_configuration(self):
+        # AGENT-GUARD: the same lock admits global shortcuts and credential
+        # replacement. A timed-out UI does not release this reservation.
+        with self._lock:
+            if (self.credential_configuration_busy or self._shutting_down
+                    or self.state not in {ControllerState.IDLE, ControllerState.ERROR}
+                    or self.recorder.is_recording or self._pending_jobs):
+                return None
+            self._credential_generation += 1
+            self.credential_configuration_busy = True
+            return self._credential_generation, replace(self.config)
+
+    def finish_credential_configuration(self, generation, prepared=None) -> bool:
+        with self._lock:
+            if generation != self._credential_generation or not self.credential_configuration_busy:
+                return False
+            admitted = (not self._shutting_down
+                        and self.state in {ControllerState.IDLE, ControllerState.ERROR}
+                        and not self.recorder.is_recording and not self._pending_jobs)
+            if admitted and prepared is not None:
+                self.config.secret_api_key = prepared.key
+                if prepared.engine is not None:
+                    self.transcriber = prepared.engine
+                    self.effective_voice_provider = getattr(prepared.engine, "provider_name", "unresolved")
+            self.credential_configuration_busy = False
+        self._notify()
+        return admitted
+
     def reload_transcriber(self) -> None:
         with self._lock:
+            if self.credential_configuration_busy:
+                raise RuntimeError("Voice configuration is busy")
             manual_profile = self.profile_manager.manual_override
             self.transcriber = build_transcriber(self.config)
             self.advanced_config = load_advanced_config(self.config.paths.advanced_config_file)
@@ -428,7 +462,7 @@ class GabbeeController:
             self._numbered_windows = {}
             self._pending_selection_action = None
         with self._lock:
-            if self.recorder.is_recording:
+            if self.credential_configuration_busy or self.recorder.is_recording:
                 return
             sequence = self._next_sequence
             self._next_sequence += 1
@@ -436,6 +470,7 @@ class GabbeeController:
             self._current_sequence = sequence
             self._current_recording_path = audio_path
             self._command_mode = command_mode
+            self.effective_voice_provider = getattr(self.transcriber, "provider_name", "unresolved")
             self.state = ControllerState.CONNECTING
             self.error_message = ""
             self.partial_text = ""
@@ -999,6 +1034,7 @@ class GabbeeController:
             detail="batch; offline fallback",
         )
         with self._lock:
+            self.effective_voice_provider = getattr(fallback, "provider_name", "unresolved")
             self.provider_status = "online recognition failed; transcribing on this computer"
         self._notify()
         started = time.monotonic()

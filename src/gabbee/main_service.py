@@ -19,6 +19,7 @@ from .control import GabbeeControlService
 from .controller import GabbeeController
 from .push_to_talk import PushToTalkBindings
 from .qindaqt_voice import QindaQtVoiceService
+from .qindaqt_voice_configuration import QindaQtVoiceConfigurationService
 from .window_management_client import WindowManagementClient
 from .ui.global_shortcuts import shortcut_binding_factory_for_session
 from .ui.sounds import FeedbackSounds
@@ -64,6 +65,13 @@ def main(argv: list[str] | None = None) -> int:
             "org.qindaqt.Voice1 provider may already own that name.",
             file=sys.stderr,
         )
+    configuration_service = None
+    if voice_available:
+        configuration_service = QindaQtVoiceConfigurationService(
+            controller, config, voice_service.connection)
+        if not configuration_service.open():
+            print("Warning: Voice credential configuration is unavailable.", file=sys.stderr)
+        app.aboutToQuit.connect(configuration_service.close)
     window_management_client = None
     if voice_available:
         # AGENT-CONTRACT: the native broker authenticates the unique bus owner

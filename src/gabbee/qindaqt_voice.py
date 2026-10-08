@@ -285,6 +285,9 @@ class QindaQtVoiceService(QObject):
     def _admit(self, kind: int, request_id: int, expected_revision: int):
         """Shared admission. Returns a result map to answer with, or None."""
 
+        if getattr(self.controller, "credential_configuration_busy", False):
+            return self._result(kind, STATUS_REJECTED, request_id,
+                                max(expected_revision, 1), "already-capturing")
         if request_id == 0 or expected_revision == 0:
             return self._result(kind, STATUS_REJECTED, request_id,
                                 max(expected_revision, 1), "malformed-request")
@@ -321,6 +324,8 @@ class QindaQtVoiceService(QObject):
     @pyqtSlot("qulonglong", "qulonglong", result="QVariantMap")
     def StartDictation(self, requestId: int, expectedRevision: int) -> dict[str, Any]:
         def action() -> str | None:
+            if getattr(self.controller, "credential_configuration_busy", False):
+                return "already-capturing"
             if not getattr(self.controller, "input_enabled", True):
                 return "input-disabled"
             if self._capturing():
@@ -333,6 +338,8 @@ class QindaQtVoiceService(QObject):
     @pyqtSlot("qulonglong", "qulonglong", result="QVariantMap")
     def StartCommand(self, requestId: int, expectedRevision: int) -> dict[str, Any]:
         def action() -> str | None:
+            if getattr(self.controller, "credential_configuration_busy", False):
+                return "already-capturing"
             if not getattr(self.controller, "input_enabled", True):
                 return "input-disabled"
             if self._capturing():

@@ -14,6 +14,9 @@ SCHEMA_VERSION = 1
 MAX_KEY_BYTES = 512
 MAX_IDENTIFIER_BYTES = 64
 UINT64_MAX = (1 << 64) - 1
+CODES = frozenset({"ready", "reload_required", "busy", "ok", "uncertain", "timeout",
+    "invalid_key", "malformed_request", "revision_stale", "keyring_unavailable",
+    "credential_unavailable", "saved_reload_unconfirmed", "reload_failed"})
 
 class Operation(IntEnum):
     SAVE_ELEVENLABS_KEY = 0
@@ -58,6 +61,8 @@ class ConfigurationSnapshot:
             raise ValueError("Invalid configuration revision")
         if self.credential_source not in {"none", "secret-service", "environment", "unresolved"}:
             raise ValueError("Invalid credential source")
+        if self.status_code not in CODES:
+            raise ValueError("Invalid configuration status")
         fields = (self.fallback_active, self.credential_cached,
                   self.environment_override, self.can_configure)
         if any(type(value) is not bool for value in fields):
@@ -76,6 +81,8 @@ class ConfigurationSnapshot:
 
 def result(request_id: int, revision: int, operation: Operation,
            status: Status, reason: str) -> dict[str, object]:
+    if reason not in CODES:
+        raise ValueError("Invalid configuration reason")
     if not valid_identity(request_id) or not valid_identity(revision):
         raise ValueError("Invalid configuration result identity")
     return {"schemaVersion": SCHEMA_VERSION, "requestId": request_id,
