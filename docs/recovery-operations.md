@@ -53,6 +53,13 @@ known `90-gabbee-physical-session.conf` and `90-gabbee-recovery.conf` files afte
 checking for local edits; unrelated user overrides must remain untouched.
 Remove obsolete `$XDG_RUNTIME_DIR/gabbee-voice-watchdog/{desktop,kde}.env` files.
 
+Since package revision r7 (2026-10-16 stability round), Gabbee no longer ships
+`90-gabbee-recovery.conf`. QindaQt services keep their own `Restart=` and
+`StartLimit*=` policy, because the former `StartLimitBurst=2` per 60 seconds
+could leave a desktop service dead until the next login. The watcher now checks
+every 30 seconds instead of every 10, which cuts process churn. It still reports
+and repairs failed units.
+
 The packaged timer is linked under `/usr/lib/systemd/user/timers.target.wants`
 for every user. `systemctl --user is-enabled` may say disabled even with this
 vendor link; inspect the timer's dependency and active state as well. The source

@@ -112,7 +112,7 @@ systemctl --user status gabbee-voice-watchdog.timer
 journalctl --user -u gabbee-voice-watchdog.service
 ```
 
-The timer starts at login and checks every 10 seconds. It finds the physical
+The timer starts at login and checks every 30 seconds. It finds the physical
 QindaQt session under KWin's `--drm` compositor, restores its activation
 environment if a nested session overwrote it, and repairs missing or misdirected
 native QindaQt/desktop portals under `/usr/bin/qindaqt-kwin --drm`, or the

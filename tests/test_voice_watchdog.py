@@ -373,11 +373,22 @@ def test_new_login_replaces_manager_environment_without_runtime_pins(tmp_path):
 
 def test_packaged_dropins_do_not_override_new_login_environment():
     root = Path(__file__).resolve().parents[1] / 'share/systemd/user'
-    for path in [root / 'desktop-recovery.conf',
-                 *root.glob('*.service.d/90-gabbee-physical-session.conf')]:
+    for path in root.glob('*.service.d/90-gabbee-physical-session.conf'):
         assert 'EnvironmentFile=' not in path.read_text()
     backend = root / 'plasma-xdg-desktop-portal-kde.service.d/90-gabbee-physical-session.conf'
     assert 'Environment=XDG_CURRENT_DESKTOP=KDE' in backend.read_text()
+
+
+def test_qindaqt_units_keep_their_own_restart_policy():
+    # QindaQt services own Restart= and StartLimit*= (stability round
+    # 2026-10-16). Gabbee must not ship drop-ins that tighten them: the former
+    # StartLimitBurst=2 per 60 s could leave a desktop service dead until the
+    # next login.
+    root = Path(__file__).resolve().parents[1] / 'share/systemd/user'
+    assert not (root / 'desktop-recovery.conf').exists()
+    for path in root.glob('qindaqt-*.service.d/*.conf'):
+        text = path.read_text()
+        assert 'StartLimit' not in text and 'Restart' not in text
 
 
 @pytest.mark.parametrize("native", [True, False])
