@@ -22,8 +22,8 @@ against the same owner pair remain blocked; a missing/crashed provider never
 bypasses its crash limit through this rule.
 For the native backend, the provider's shortcut Session must exist on both
 the frontend and the current backend owner. A frontend object alone can outlive
-native shortcut authority loss and previously hid an unusable binding after
-suspend. The probe uses public portal Session paths and verifies owner stability;
+native shortcut authority loss and hid an unusable binding during the
+October 17 audit. The probe uses public portal Session paths and verifies owner stability;
 it does not inspect private native binding identifiers or start a recording.
 Stop the watchdog timer before intentionally stopping a monitored resident
 service: this opt-in policy treats its absence as a fault.
