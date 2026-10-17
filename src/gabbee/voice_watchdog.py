@@ -186,11 +186,21 @@ class Watchdog:
     def shortcut_session_present(self, voice_owner: str) -> bool:
         pid = self.bus_call("GetConnectionUnixProcessID", voice_owner)
         paths = self.run("busctl", "--user", "--timeout=4", "tree", "--list", PORTAL)
+        # AGENT-GUARD: the frontend can retain its Session after the native
+        # backend retires the corresponding shortcut session on authority
+        # loss. Require that same public Session path on both ends; frontend
+        # presence alone falsely rearmed recovery after the October 17 reboot.
+        native_owner = self.owner(self.backend) if self.backend == NATIVE_BACKEND else ""
+        native_paths = set(self.run("busctl", "--user", "--timeout=4", "tree", "--list",
+                                    native_owner).splitlines()) if native_owner else set()
         for path in paths.splitlines():
             if path.endswith("/gabbee_session_shortcuts"):
                 sender = ":" + path.split("/")[-2].replace("_", ".")
                 if self.bus_call("GetConnectionUnixProcessID", sender) == pid:
-                    return True
+                    if self.backend != NATIVE_BACKEND:
+                        return True
+                    if path in native_paths and self.owner(self.backend) == native_owner:
+                        return True
         return False
 
     def load_state(self) -> dict:
