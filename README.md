@@ -4,6 +4,16 @@ Gabbee is an ElevenLabs-first push-to-talk dictation and deterministic desktop-c
 
 The project is experimental, but its core paths are implemented and covered by automated tests.
 
+## Screenshots
+
+The floating dictation bar, with provider, pin, start, stop and cancel controls.
+
+[![Gabbee floating push-to-talk bar](docs/gabbee-bar.png)](docs/gabbee-bar.png)
+
+Gabbee floating push-to-talk bar.
+
+[Capture notes](docs/screenshots/README.md).
+
 ## What works
 
 - ElevenLabs `scribe_v2_realtime` over WebSocket with manual commit on key release.
