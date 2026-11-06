@@ -38,7 +38,7 @@ bus connection and closes it when it stops. As a result, a rebind after a
 shortcut change in Settings gets a fresh Session path instead of colliding with
 the old Session, and the portal releases the old keys. The session token stays
 pinned. On QindaQt the desktop also no longer ends shortcut Sessions when the
-screen locks, and it remembers an approved shortcut set (QindaQt ADR-0442).
+screen locks, and it remembers an approved shortcut set (QindaQt ADR-0446).
 The watchdog therefore remains a backstop for a crashed portal backend, which
 nothing announces to the client.
 
