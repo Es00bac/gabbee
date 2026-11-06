@@ -28,6 +28,20 @@ it does not inspect private native binding identifiers or start a recording.
 Stop the watchdog timer before intentionally stopping a monitored resident
 service: this opt-in policy treats its absence as a fault.
 
+Gabbee re-creates its shortcut Session itself when the portal ends it: on
+`org.freedesktop.portal.Session.Closed` for its own Session, and when the
+`org.freedesktop.portal.Desktop` owner changes (a frontend restart takes every
+Session with it). Only Session creation is retried, after 1, 2, 5, 10 and 30
+seconds and then once a minute. A bind the user declined or that failed is
+never re-asked, so a refused prompt cannot loop. Each binding uses a private
+bus connection and closes it when it stops. As a result, a rebind after a
+shortcut change in Settings gets a fresh Session path instead of colliding with
+the old Session, and the portal releases the old keys. The session token stays
+pinned. On QindaQt the desktop also no longer ends shortcut Sessions when the
+screen locks, and it remembers an approved shortcut set (QindaQt ADR-0442).
+The watchdog therefore remains a backstop for a crashed portal backend, which
+nothing announces to the client.
+
 No compositor, shell, application, or unsaved window is restarted. This is an
 allowlist, not a monitor of every system service. API, network, and microphone
 recognition failures are not automatically fixed. Dictation restarts are deferred

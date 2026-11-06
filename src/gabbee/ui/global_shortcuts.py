@@ -17,6 +17,7 @@ from gi.repository import GLib
 from ..labwc_install import END_MARKER as LABWC_END_MARKER
 from ..labwc_install import START_MARKER as LABWC_START_MARKER
 from ..labwc_install import qt_shortcut_to_labwc
+from .portal_session_recovery import PortalSessionRecovery
 
 
 PORTAL_SERVICE = "org.freedesktop.portal.Desktop"
@@ -36,7 +37,7 @@ class PortalShortcutSpec:
     on_status_change: Callable[[bool, str], None]
 
 
-class PortalPushToTalkBinding(QObject):
+class PortalPushToTalkBinding(QObject, PortalSessionRecovery):
     pressed = pyqtSignal()
     released = pyqtSignal()
     status_changed = pyqtSignal(bool, str)
@@ -90,6 +91,7 @@ class PortalPushToTalkBinding(QObject):
         self._binding_specs_pending: list[PortalShortcutSpec] = []
         self._uses_legacy_callbacks = uses_legacy_callbacks
         self._portal_repair_attempted = False
+        self._init_session_recovery()
         self._pressed_for_id.connect(self._dispatch_pressed)
         self._released_for_id.connect(self._dispatch_released)
         self._status_for_id.connect(self._dispatch_status)
@@ -111,13 +113,27 @@ class PortalPushToTalkBinding(QObject):
         self._thread.start()
 
     def close(self) -> None:
+        self._stop_session_recovery()
         if self._loop is not None:
             self._loop.quit()
+        # A rebind after a Settings change must not race this binding's
+        # session for the same keys: wait (bounded) until its connection,
+        # and with it the portal session, is gone.
+        thread = self._thread
+        if thread is not None and thread is not threading.current_thread():
+            thread.join(timeout=2)
 
     def _run_loop(self) -> None:
         try:
             DBusGMainLoop(set_as_default=True)
-            self._bus = dbus.SessionBus()
+            # AGENT-GUARD: one private connection per binding. A rebind gets a
+            # fresh unique name and so a fresh Session path (the shared
+            # connection reused the old path, which the portal refuses while
+            # the old Session lives), and closing it below makes the portal
+            # retire this binding's Session and release its keys. The session
+            # token stays pinned (see SESSION_TOKEN), so the desktop still
+            # recognizes the same application.
+            self._bus = dbus.SessionBus(private=True)
             self._loop = GLib.MainLoop()
             self._bus.add_signal_receiver(
                 self._on_portal_activated,
@@ -133,6 +149,7 @@ class PortalPushToTalkBinding(QObject):
                 bus_name=PORTAL_SERVICE,
                 path=PORTAL_PATH,
             )
+            self._watch_session_lifetime(self._bus)
             GLib.idle_add(self._request_session)
             self._loop.run()
         except Exception as exc:
@@ -140,6 +157,13 @@ class PortalPushToTalkBinding(QObject):
                 False,
                 lambda spec: f"Global shortcut portal unavailable: {exc}. Focus Gabbee to use {spec.shortcut_text} locally.",
             )
+        finally:
+            bus, self._bus = self._bus, None
+            if bus is not None:
+                try:
+                    bus.close()
+                except Exception:
+                    pass
 
     def _portal(self):
         if self._bus is None:
@@ -200,6 +224,7 @@ class PortalPushToTalkBinding(QObject):
                 False,
                 lambda spec: f"Global shortcut portal error: {exc}. Focus Gabbee to use {spec.shortcut_text} locally.",
             )
+            self._schedule_reconnect()
         return False
 
     def _try_repair_stale_kde_portal(self, exc: Exception) -> bool:
@@ -392,6 +417,7 @@ class PortalPushToTalkBinding(QObject):
                 False,
                 lambda spec: f"Global shortcut approval was skipped; focus Gabbee to use {spec.shortcut_text}.",
             )
+            self._schedule_reconnect()
             return
         session_handle = results.get("session_handle")
         if not isinstance(session_handle, (str, dbus.ObjectPath)) or not session_handle:
@@ -399,6 +425,7 @@ class PortalPushToTalkBinding(QObject):
                 False,
                 lambda spec: f"Global shortcut session failed; focus Gabbee to use {spec.shortcut_text}.",
             )
+            self._schedule_reconnect()
             return
         self._session_handle = str(session_handle)
         self._request_list_shortcuts()
@@ -414,6 +441,8 @@ class PortalPushToTalkBinding(QObject):
 
         listed_ids = self._shortcut_ids_from_response(shortcuts)
         self._registered_ids.update(listed_ids)
+        if listed_ids:
+            self._reconnected()
         for spec in self.shortcut_specs:
             if spec.shortcut_id in listed_ids:
                 self._emit_status(spec, True, f"Hold {spec.shortcut_text} anywhere to talk.")
@@ -432,6 +461,7 @@ class PortalPushToTalkBinding(QObject):
         shortcuts = results.get("shortcuts")
         pending_specs = self._binding_specs_pending or self.shortcut_specs
         self._binding_specs_pending = []
+        self._reconnected()
         if response != 0 or not shortcuts:
             for spec in pending_specs:
                 if spec.shortcut_id not in self._registered_ids:
