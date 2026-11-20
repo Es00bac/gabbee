@@ -35,6 +35,7 @@ from .models import (
     LastDictation,
     ProcessingContext,
     Rect,
+    ScrollAction,
     SemanticSpan,
     TranscriptionResult,
     UiTarget,
@@ -60,6 +61,10 @@ from .ui.target_overlay import NumberedTargetOverlay, RecursiveScreenGrid
 from .ui.sounds import NullFeedbackSounds
 from .utterance_queue import UtteranceJob, group_dictation_chains
 from .window_command_session import WindowCommandSession
+from .window_commands import parse_window_command
+from .assistant import VoiceAssistant, build_assistant
+from .assistant.service import MacroInteraction
+from .assistant.window_gateway import Capture
 
 
 class RecorderProtocol(Protocol):
@@ -194,6 +199,7 @@ class GabbeeController:
         context_service: AppContextService | None = None,
         macro_runner: MacroRunner | None = None,
         command_dispatcher: CommandDispatcher | None = None,
+        assistant: VoiceAssistant | None = None,
         target_overlay: NumberedTargetOverlay | None = None,
         diagnostics: DiagnosticsLog | None = None,
         sounds=None,
@@ -287,6 +293,16 @@ class GabbeeController:
         self._current_window_command_context_id = ""
         self._current_window_command_capabilities: tuple[str, ...] = ()
         self._current_window_command_status = ""
+        # AGENT-NOTE: composed here, after the action runner and the window
+        # session exist, because the assistant borrows both. Tests inject a
+        # fake through ``assistant=``; docs/voice-assistant.md has the design.
+        self.assistant: VoiceAssistant = assistant or build_assistant(
+            config,
+            window_client=lambda: self.window_command_session.client,
+            legacy_windows=lambda: self.window_backend.list_windows(),
+            interaction=MacroInteraction(lambda action: self.macro_runner.run([action])),
+            on_status=lambda message, failed: self._window_command_feedback(message, failed=failed),
+        )
         self._stream_errors: dict[int, Exception] = {}
         self._failed_chain: list[UtteranceJob] = []
         self._delivered_sequences: set[int] = set()
@@ -652,6 +668,8 @@ class GabbeeController:
             return
         self.provider_status = "capturing current window"
         self._notify()
+        # Warm the interpreter while the user is still speaking.
+        self.assistant.prewarm()
         self.window_command_session.begin(
             lambda context_id, capabilities, message: self.start(
                 command_mode=True,
@@ -814,6 +832,7 @@ class GabbeeController:
         with self._queue_condition:
             self._shutting_down = True
             self._queue_condition.notify_all()
+        self.assistant.close()
         self.cancel()
         session = self._current_session
         if session is not None:
@@ -1146,6 +1165,8 @@ class GabbeeController:
                 raise RuntimeError(result.detail or "Macro failed.")
             return True
 
+        if self._dispatch_assistant(text, job):
+            return True
         native = self.window_command_session.dispatch(text, job)
         if native is not None:
             return True
@@ -1184,6 +1205,43 @@ class GabbeeController:
                 return True
             raise RuntimeError(result.detail or "Desktop command failed.")
         return True
+
+    def _dispatch_assistant(self, text: str, job: UtteranceJob) -> bool:
+        """Offer a spoken command to the assistant; False means "not taken".
+
+        Order: offline grammar, then the older deterministic commands when
+        they match exactly (they are instant and need no network), then the
+        model. Anything the assistant does not take keeps its hotkey capture
+        and continues down the older path unchanged.
+        """
+        assistant = self.assistant
+        if not assistant.enabled:
+            return False
+        context_id = job.window_command_context_id
+        window_id, container_id = self.window_command_session.captured_subject(context_id)
+        capture = Capture(context_id, window_id, container_id, frozenset(job.window_command_capabilities))
+        outcome = assistant.fast(text, capture)
+        if outcome is not None:
+            return True
+        if self._legacy_command_is_exact(text):
+            return False
+        return assistant.interpret(text, capture).handled
+
+    def _legacy_command_is_exact(self, text: str) -> bool:
+        builtin = self.builtin_desktop_commands.parse(text)
+        if isinstance(builtin, tuple):
+            return True  # numbered-overlay vocabulary: "show numbers", "click 12"
+        parsed = parse_window_command(text, applications=self.window_command_session.applications)
+        if parsed.recognized:
+            request = parsed.request
+            # Named targets, launches, grouping and renames need the scene
+            # (or the model's judgement); only "this window" verbs are exact.
+            return (
+                request is not None
+                and request.target.get("kind") == "current"
+                and request.operation not in {"launch", "group-tab", "group-tile", "rename"}
+            )
+        return isinstance(builtin, (ClickAction, ScrollAction))
 
     def _window_command_feedback(self, message: str, *, failed: bool) -> None:
         with self._lock:

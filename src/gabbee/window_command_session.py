@@ -16,6 +16,9 @@ class WindowCommandSession:
         self._on_status = on_status
         self._generation = 0
         self._pending = False
+        # context id -> (window id, container id) the broker bound at the
+        # hotkey, so "this window" stays that window for a multi-step command.
+        self._captures: dict[str, tuple[str, str]] = {}
 
     def set_client(self, client) -> None:
         self.client = client
@@ -45,6 +48,13 @@ class WindowCommandSession:
                     client.cancel(context_id)
                 return
             self._pending = False
+            if context_id:
+                if len(self._captures) >= 8:
+                    self._captures.pop(next(iter(self._captures)))
+                self._captures[context_id] = (
+                    str(result.get("windowId") or "")[:128],
+                    str(result.get("containerId") or "")[:128],
+                )
             capabilities = tuple(result.get("capabilities", ())) if context_id else ()
             message = "" if context_id else str(result.get("message") or "Window management is unavailable.")[:512]
             ready(context_id, capabilities, message)
@@ -53,6 +63,10 @@ class WindowCommandSession:
             client.begin(captured)
         except Exception as exc:
             captured({"status": "unavailable", "message": str(exc)[:512]})
+
+    def captured_subject(self, context_id: str) -> tuple[str, str]:
+        """(window id, container id) bound by that hotkey capture, or blanks."""
+        return self._captures.get(context_id, ("", ""))
 
     def abort_pending(self) -> bool:
         if not self._pending:

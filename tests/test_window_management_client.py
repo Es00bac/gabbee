@@ -54,6 +54,25 @@ class _Endpoint(QObject):
         self.cancels.append(context_id)
         return QByteArray(json.dumps({"version": 1, "status": "cancelled", "message": "Cancelled."}).encode())
 
+    @pyqtSlot(result=QByteArray)
+    def DescribeScene(self) -> QByteArray:
+        self.describes = getattr(self, "describes", 0) + 1
+        # Larger than a command result (8 KiB) on purpose: scenes may be.
+        windows = [{"id": f"w-{n}", "title": "T" * 120, "appId": "app", "containerId": "", "active": n == 0,
+                    "region": [0, 0, 0.5, 1]} for n in range(64)]
+        return QByteArray(json.dumps({"version": 1, "status": "accepted", "message": "",
+                                      "activeWindowId": "w-0", "windows": windows, "containers": []}).encode())
+
+
+@pyqtClassInfo("D-Bus Interface", INTERFACE)
+class _OldEndpoint(QObject):
+    """A broker from before DescribeScene existed."""
+
+    @pyqtSlot(result=QByteArray)
+    def BeginCommand(self) -> QByteArray:
+        return QByteArray(json.dumps({"version": 1, "status": "accepted", "contextId": "ctx-old",
+                                      "capabilities": ["focus"]}).encode())
+
 
 class WindowManagementClientBusTests(unittest.TestCase):
     @classmethod
@@ -129,6 +148,55 @@ class WindowManagementClientBusTests(unittest.TestCase):
         self.assertTrue(self._spin_until(lambda: bool(lost)))
         self.assertEqual(self.client.context_id, "")
         self.assertEqual(self.client.capabilities, frozenset())
+
+    def test_describe_reads_a_large_scene_without_creating_a_context(self) -> None:
+        result = self._await(self.client.describe)
+        self.assertEqual(result["status"], "accepted")
+        self.assertEqual(len(result["windows"]), 64)
+        self.assertEqual(self.client.context_id, "")
+        self.assertEqual((self.endpoint.describes, self.endpoint.begins), (1, 0))
+
+    def test_describe_is_denied_for_a_connection_that_does_not_own_voice(self) -> None:
+        stranger = QDBusConnection.connectToBus(QDBusConnection.BusType.SessionBus, "gabbee-window-test-stranger2")
+        client = WindowManagementClient(stranger)
+        try:
+            self.assertEqual(self._await(client.describe)["status"], "denied")
+            self.assertEqual(getattr(self.endpoint, "describes", 0), 0)
+        finally:
+            client.close()
+            QDBusConnection.disconnectFromBus("gabbee-window-test-stranger2")
+
+    def test_describe_on_an_older_broker_is_unavailable_not_an_error(self) -> None:
+        self.server.unregisterObject(PATH)
+        old = _OldEndpoint()
+        self.assertTrue(self.server.registerObject(PATH, old, QDBusConnection.RegisterOption.ExportAllSlots))
+        self.assertEqual(self._await(self.client.describe)["status"], "unavailable")
+        self.assertEqual(self._await(self.client.begin)["status"], "accepted")
+
+    def test_blocking_calls_from_a_worker_thread_use_one_context_per_request(self) -> None:
+        import threading
+
+        outcome: dict = {}
+
+        def work() -> None:
+            outcome["scene"] = self.client.describe_blocking()
+            first = self.client.begin_blocking()
+            outcome["first"] = self.client.execute_blocking(first["contextId"], {
+                "version": 1, "operation": "focus", "target": {"kind": "window", "id": "w-1"}, "arguments": {}})
+            second = self.client.begin_blocking()
+            outcome["second"] = self.client.execute_blocking(second["contextId"], {
+                "version": 1, "operation": "maximize", "target": {"kind": "current"}, "arguments": {"fraction": 0.9}})
+            outcome["contexts"] = (first["contextId"], second["contextId"])
+
+        worker = threading.Thread(target=work)
+        worker.start()
+        self.assertTrue(self._spin_until(lambda: not worker.is_alive(), timeout=10))
+        worker.join()
+        self.assertEqual(outcome["scene"]["status"], "accepted")
+        self.assertEqual(outcome["contexts"], ("ctx-1", "ctx-2"))
+        self.assertEqual([context for context, _request in self.endpoint.executes], ["ctx-1", "ctx-2"])
+        self.assertEqual((outcome["first"]["status"], outcome["second"]["status"]), ("accepted", "accepted"))
+        self.assertEqual(self.client.begin_blocking()["status"], "unavailable")  # refused on the UI thread
 
     def test_non_voice_unique_connection_is_denied_before_begin(self) -> None:
         stranger = QDBusConnection.connectToBus(QDBusConnection.BusType.SessionBus, "gabbee-window-test-stranger")

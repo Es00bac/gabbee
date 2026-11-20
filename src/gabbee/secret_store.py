@@ -91,3 +91,26 @@ def save_api_key(api_key: str, *, deadline=None) -> bool:
     finally:
         _close_collection(collection)
     return True
+
+
+def load_provider_key(provider: str) -> str | None:
+    """Passive read of another provider's key (never prompts, never creates).
+
+    Items carry ``application=gabbee``, ``kind=api-key`` and the provider
+    name, e.g. ``secret-tool store --label='Gabbee: anthropic'
+    application gabbee provider anthropic kind api-key``.
+    """
+
+    collection = _collection(allow_prompt=False)
+    if collection is None:
+        return None
+    try:
+        attributes = {"application": "gabbee", "provider": provider, "kind": "api-key"}
+        items = list(islice(collection.search_items(attributes), 2))
+        if len(items) != 1 or items[0].is_locked():
+            return None
+        return items[0].get_secret().decode("utf-8").strip() or None
+    except Exception:
+        return None
+    finally:
+        _close_collection(collection)

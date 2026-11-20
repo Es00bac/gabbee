@@ -33,12 +33,14 @@ Gabbee floating push-to-talk bar.
 - AT-SPI target discovery and action invocation, non-focus-stealing numbered overlays, and a recursive screen-grid fallback.
 - Provider-specific settings, first-run setup, Secret Service/KDE Wallet credentials, redacted diagnostics, and distinct dictation/command feedback.
 
+- Optional voice assistant: with `GABBEE_ASSISTANT=1` the command shortcut also understands ordinary phrasing — naming and recalling windows, tabs and containers, compass placement, applications, application menus, folders, volume, brightness and media. See [Voice assistant](docs/voice-assistant.md).
+
 There is no shell/process/eval action and no free-form spoken program execution. Launch actions resolve only installed `.desktop` entries. Screenshot/vision targeting is intentionally deferred behind a future resolver adapter.
 
 ## Shortcuts and safety model
 
 - Dictation shortcut: `F5` by default. Its transcript is always treated as text, including words such as “delete,” “click,” or “undo.”
-- Command shortcut: `F6` by default. Only built-in deterministic commands and enabled saved patterns can act on the desktop.
+- Command shortcut: `F6` by default. Only built-in deterministic commands and enabled saved patterns can act on the desktop, unless you switch the [voice assistant](docs/voice-assistant.md) on; it is off by default because it sends the command and window titles to a model provider.
 - Pressing the command shortcut again while a macro runs cancels its remaining steps. The bar also exposes Cancel Macro.
 - Ambiguous accessible controls or app windows are numbered instead of guessed.
 

@@ -31,6 +31,11 @@ dependencies = [
 whisper_local = [
   "faster-whisper>=1.0.3",
 ]
+# Only for GABBEE_ASSISTANT_PROVIDER=anthropic; the default Codex provider
+# needs nothing but the Codex CLI on PATH.
+assistant_anthropic = [
+  "anthropic>=0.116",
+]
 
 [project.scripts]
 gabbee-bar = "gabbee.main_bar:main"

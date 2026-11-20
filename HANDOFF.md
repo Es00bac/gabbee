@@ -1,5 +1,28 @@
 # Gabbee implementation handoff
 
+## 2026-11-20 — Voice assistant
+
+`src/gabbee/assistant/` adds an optional interpreter for the command shortcut:
+an offline grammar for obvious phrases, then a model (the signed-in Codex CLI
+through `codex app-server` by default, or the Claude API) that returns a typed
+plan Gabbee validates and executes. New actions cover compass placement, tab
+and container naming, spoken window names, application launch with placement,
+application menus over `com.canonical.dbusmenu`, QindaTK agent actions, known
+folders and the trash, volume, brightness, media and screen lock. It is off
+unless `GABBEE_ASSISTANT=1`; off means the previous behaviour exactly.
+`docs/voice-assistant.md` is the design, privacy and safety reference.
+
+It depends on two additions to QindaQt's `WindowManagement1` (ADR-0462):
+`DescribeScene` and `rename-tab`. Against an older desktop the assistant
+degrades to "this window" commands and title-addressed windows.
+
+Evidence: 574 tests and 22 subtests pass on a private bus (`dbus-run-session`,
+offscreen), 151 of them new. The real Codex interpreter produced a sensible
+plan for 19 of 19 varied commands against a synthetic desktop description, at
+3–7 s each. Not yet exercised: a microphone-to-action run in an installed
+session, the Anthropic provider against the real API (no key was available),
+and menus or QindaTK actions against a live application.
+
 ## 2026-09-30 — Native window command source checkpoint
 
 Exact candidate `31147a55021aec1f65fac62d979b229f79cf37cc` adds the separate command-hotkey client and parser, including asynchronous owner admission and retirement of late BeginCommand replies. Owner replacement and shutdown settle pending callbacks once; a late accepted context is canceled against its original broker owner and cannot reopen the microphone or revive capabilities.

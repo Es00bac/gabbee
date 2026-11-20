@@ -67,6 +67,16 @@ class AppConfig:
     elevenlabs_keyterms_enabled: bool = False
     elevenlabs_entity_detection: list[str] = field(default_factory=list)
     secret_api_key: str | None = field(default=None, repr=False)
+    # AGENT-GUARD: off unless the user opts in. When on, a spoken command the
+    # offline grammar does not know is sent, with the titles of the open
+    # windows, to the provider below. See docs/voice-assistant.md.
+    assistant_enabled: bool = False
+    assistant_provider: str = "codex"  # "codex", "anthropic" or "none"
+    assistant_codex_model: str = "gpt-5.6-luna"
+    assistant_codex_effort: str = "low"
+    assistant_anthropic_model: str = "claude-haiku-5-5"
+    assistant_timeout: float = 14.0
+    assistant_notify: str = "all"  # "all", "failures" or "none"
 
     def env(self, name: str, default: str | None = None) -> str | None:
         return self.env_values.get(name, default)
@@ -111,6 +121,14 @@ class AppConfig:
                 self.elevenlabs_entity_detection = [
                     item.strip() for item in updates["GABBEE_ELEVENLABS_ENTITY_DETECTION"].split(",") if item.strip()
                 ]
+            if "GABBEE_ASSISTANT" in updates:
+                self.assistant_enabled = _get_bool(updates, "GABBEE_ASSISTANT", False)
+            if "GABBEE_ASSISTANT_PROVIDER" in updates:
+                self.assistant_provider = updates["GABBEE_ASSISTANT_PROVIDER"].strip().lower() or "codex"
+            if "GABBEE_ASSISTANT_CODEX_MODEL" in updates:
+                self.assistant_codex_model = updates["GABBEE_ASSISTANT_CODEX_MODEL"].strip()
+            if "GABBEE_ASSISTANT_ANTHROPIC_MODEL" in updates:
+                self.assistant_anthropic_model = updates["GABBEE_ASSISTANT_ANTHROPIC_MODEL"].strip()
             if "GEMINI_API_KEY" in updates:
                 self.gemini_api_key = updates["GEMINI_API_KEY"]
             if "GABBEE_GEMINI_MODEL" in updates:
@@ -323,4 +341,11 @@ def load_config(paths: AppPaths | None = None) -> AppConfig:
         whisper_local_allow_download=_get_bool(merged_env, "GABBEE_WHISPER_LOCAL_ALLOW_DOWNLOAD", False),
         stt_fallback_provider=_get_str(merged_env, "GABBEE_STT_FALLBACK_PROVIDER", "whisper_local").lower(),
         keyword_map=keyword_map,
+        assistant_enabled=_get_bool(merged_env, "GABBEE_ASSISTANT", False),
+        assistant_provider=_get_str(merged_env, "GABBEE_ASSISTANT_PROVIDER", "codex").lower(),
+        assistant_codex_model=_get_str(merged_env, "GABBEE_ASSISTANT_CODEX_MODEL", "gpt-5.6-luna"),
+        assistant_codex_effort=_get_str(merged_env, "GABBEE_ASSISTANT_CODEX_EFFORT", "low").lower(),
+        assistant_anthropic_model=_get_str(merged_env, "GABBEE_ASSISTANT_ANTHROPIC_MODEL", "claude-haiku-5-5"),
+        assistant_timeout=float(_get_int(merged_env, "GABBEE_ASSISTANT_TIMEOUT", 14)),
+        assistant_notify=_get_str(merged_env, "GABBEE_ASSISTANT_NOTIFY", "all").lower(),
     )

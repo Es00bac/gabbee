@@ -56,3 +56,11 @@ contains 20 operations and omits grouping and launch. The application catalog
 injection boundary exists, but production catalog composition and correlated
 launch placement still require qualification before those commands are enabled.
 Consolidated Portage delivery and live command-hotkey acceptance remain open.
+
+## Flexible phrasing
+
+The grammar above is exact by design. The optional
+[voice assistant](voice-assistant.md) accepts ordinary phrasing, adds named
+tabs, spoken window names, compass placement and multi-step commands, and uses
+the broker's `DescribeScene` listing to address windows, containers and tabs.
+
