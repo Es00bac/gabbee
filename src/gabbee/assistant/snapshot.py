@@ -163,6 +163,9 @@ class DesktopSnapshot:
         alias_by_window = {window_id: spoken for spoken, window_id in self.aliases.items()}
         if scene is not None:
             tab_of: dict[str, str] = {}
+            # The desktop hides the windows of a background tab by minimizing
+            # them; that is not the user's "minimized" and must not read as it.
+            hidden_by_tab: set[str] = set()
             containers = []
             for number, container in enumerate(scene.containers, start=1):
                 tabs = []
@@ -173,6 +176,8 @@ class DesktopSnapshot:
                     row: dict[str, Any] = {"ref": ref, "name": tab.name if tab.renamed else ""}
                     if tab.index == container.active_tab:
                         row["active"] = True
+                    else:
+                        hidden_by_tab.update(tab.window_ids)
                     tabs.append(row)
                 entry: dict[str, Any] = {"ref": f"c{number}", "name": container.name if container.renamed else "",
                                          "tabs": tabs}
@@ -186,7 +191,7 @@ class DesktopSnapshot:
                     row["name"] = alias_by_window[window.id]
                 if window.id in tab_of:
                     row["in"] = tab_of[window.id]
-                if window.minimized:
+                if window.minimized and window.id not in hidden_by_tab:
                     row["minimized"] = True
                 if window.fullscreen:
                     row["fullscreen"] = True

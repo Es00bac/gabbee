@@ -69,6 +69,15 @@ def test_prompt_view_is_compact_and_hides_identities():
     assert view["menu"] == ["File > Save As…"] and view["recent_commands"] == ["volume up"]
 
 
+def test_background_tab_windows_are_not_reported_as_minimized():
+    base = scene()
+    hidden = Scene(windows=(base.windows[0], base.windows[1],
+                            SceneWindow("id-edit", "notes.md", "org.qindaqt.TextEditor", "cont-1", minimized=True)),
+                   containers=base.containers, active_window_id="id-term")
+    view = json.loads(DesktopSnapshot(scene=hidden).to_prompt())
+    assert "minimized" not in view["windows"][2] and view["windows"][1]["minimized"] is True
+
+
 def test_without_a_scene_only_current_is_offered():
     snap = DesktopSnapshot(capture=Capture("ctx", "id-x", ""))
     assert json.loads(snap.to_prompt())["windows"] is None

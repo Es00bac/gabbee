@@ -72,14 +72,21 @@ class AnthropicInterpreter:
 
     def interpret(self, instructions: str, request: str, schema: dict[str, Any], timeout: float) -> str:
         client = self._connect(timeout)
+        arguments: dict[str, Any] = {
+            "model": self.model,
+            "max_tokens": MAX_TOKENS,
+            "system": [{"type": "text", "text": instructions, "cache_control": {"type": "ephemeral"}}],
+            "messages": [{"role": "user", "content": request}],
+        }
+        output_config = {"effort": self.effort, "format": {"type": "json_schema", "schema": schema}}
         try:
-            response = client.messages.create(
-                model=self.model,
-                max_tokens=MAX_TOKENS,
-                system=[{"type": "text", "text": instructions, "cache_control": {"type": "ephemeral"}}],
-                messages=[{"role": "user", "content": request}],
-                output_config={"effort": self.effort, "format": {"type": "json_schema", "schema": schema}},
-            )
+            try:
+                response = client.messages.create(**arguments, output_config=output_config)
+            except TypeError:
+                # AGENT-NOTE: an SDK release that predates the output_config
+                # keyword (the distribution may package one) still sends it
+                # through the SDK's documented extra_body passthrough.
+                response = client.messages.create(**arguments, extra_body={"output_config": output_config})
         except Exception as exc:
             raise InterpreterError(self._describe(exc)) from exc
         stop_reason = getattr(response, "stop_reason", None)

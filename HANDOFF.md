@@ -16,8 +16,8 @@ It depends on two additions to QindaQt's `WindowManagement1` (ADR-0462):
 `DescribeScene` and `rename-tab`. Against an older desktop the assistant
 degrades to "this window" commands and title-addressed windows.
 
-Evidence: 574 tests and 22 subtests pass on a private bus (`dbus-run-session`,
-offscreen), 151 of them new. The real Codex interpreter produced a sensible
+Evidence: 576 tests and 22 subtests pass on a private bus (`dbus-run-session`,
+offscreen), 153 of them new. The real Codex interpreter produced a sensible
 plan for 19 of 19 varied commands against a synthetic desktop description, at
 3–7 s each. Not yet exercised: a microphone-to-action run in an installed
 session, the Anthropic provider against the real API (no key was available),

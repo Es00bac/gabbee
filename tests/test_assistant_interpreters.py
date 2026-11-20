@@ -160,3 +160,17 @@ def test_anthropic_needs_a_key_and_wraps_errors():
     broken = AnthropicInterpreter(api_key=lambda: "k", client_factory=FakeAnthropic(error=OSError("x")).factory)
     with pytest.raises(InterpreterError, match="OSError"):
         broken.interpret("I", "R", {}, 5)
+
+
+def test_anthropic_older_sdk_without_the_output_config_keyword():
+    class OldSdk(FakeAnthropic):
+        def create(self, **kwargs):
+            if "output_config" in kwargs:
+                raise TypeError("unexpected keyword argument 'output_config'")
+            return super().create(**kwargs)
+
+    fake = OldSdk(reply('{"steps":[],"say":""}'))
+    interpreter = AnthropicInterpreter(api_key=lambda: "k", client_factory=fake.factory)
+    assert interpreter.interpret("I", "R", {"type": "object"}, 5) == '{"steps":[],"say":""}'
+    assert fake.requests[0]["extra_body"] == {
+        "output_config": {"effort": "low", "format": {"type": "json_schema", "schema": {"type": "object"}}}}
