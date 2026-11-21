@@ -30,7 +30,8 @@ from .fast_grammar import fast_plan
 from .feedback import Notifier
 from .files import FileActions
 from .interpreters import Interpreter, InterpreterError
-from .plan import Plan, PlanError, StepResult, missing_evidence, parse_plan, plan_schema
+from .guards import missing_evidence, unspoken_close_target
+from .plan import Plan, PlanError, StepResult, parse_plan, plan_schema
 from .prompt import INSTRUCTIONS, request_text
 from .qindatk_agent import QindaTkAgent
 from .snapshot import DesktopSnapshot
@@ -140,7 +141,12 @@ class VoiceAssistant:
         needs_scene = not capture.window_id or any(
             step.family in {"window", "alias"} and step.target not in {"", "current"} for step in plan.steps
         )
-        snapshot = self._snapshot(transcript, capture, full=False, with_scene=needs_scene)
+        try:
+            snapshot = self._snapshot(transcript, capture, full=False, with_scene=needs_scene)
+        except Exception as exc:
+            self.backends.windows.retire(capture.context_id)
+            return self._finish(AssistantOutcome(
+                True, False, f"The desktop could not be read ({type(exc).__name__})."), transcript)
         return self._execute(plan, snapshot, transcript, announce=False)
 
     def interpret(self, transcript: str, capture: Capture) -> AssistantOutcome:
@@ -152,8 +158,8 @@ class VoiceAssistant:
         if not usable:
             return AssistantOutcome(False, False, reason)
         self._on_status("Working out the command…", False)
-        snapshot = self._snapshot(transcript, capture, full=True, with_scene=True)
         try:
+            snapshot = self._snapshot(transcript, capture, full=True, with_scene=True)
             raw = self.interpreter.interpret(
                 INSTRUCTIONS, request_text(snapshot.to_prompt(), transcript), plan_schema(), self.timeout)
             plan = parse_plan(raw, source=self.interpreter.name)
@@ -163,6 +169,12 @@ class VoiceAssistant:
             self.backends.windows.retire(capture.context_id)
             return self._finish(AssistantOutcome(True, False, f"I did not understand that safely: {exc}"),
                                 transcript)
+        except Exception as exc:
+            # AGENT-GUARD: nothing a reply or a helper can do may escape with
+            # the hotkey capture still live or the command half-handled.
+            self.backends.windows.retire(capture.context_id)
+            return self._finish(AssistantOutcome(
+                True, False, f"The command could not be worked out ({type(exc).__name__})."), transcript)
         if plan.empty:
             self.backends.windows.retire(capture.context_id)
             return self._finish(
@@ -174,13 +186,19 @@ class VoiceAssistant:
     def _execute(self, plan: Plan, snapshot: DesktopSnapshot, transcript: str,
                  *, announce: bool = True) -> AssistantOutcome:
         refused = missing_evidence(plan, transcript)
-        if refused:
+        stray = "" if refused else unspoken_close_target(plan, snapshot, transcript)
+        if refused or stray:
+            self.backends.windows.retire(snapshot.capture.context_id)
+            message = (f"I will not {refused.replace('_', ' ')} unless you say so in those words." if refused
+                       else f"I will not close {stray[:60]!r}: you did not name it.")
+            return self._finish(AssistantOutcome(True, False, message), transcript)
+        try:
+            with self._lock:
+                report = self._executor.run(plan, snapshot, lambda text: self._on_status(text, False))
+        except Exception as exc:
             self.backends.windows.retire(snapshot.capture.context_id)
             return self._finish(AssistantOutcome(
-                True, False,
-                f"I will not {refused.replace('_', ' ')} unless you say so in those words."), transcript)
-        with self._lock:
-            report = self._executor.run(plan, snapshot, lambda text: self._on_status(text, False))
+                True, False, f"The command stopped unexpectedly ({type(exc).__name__})."), transcript)
         return self._finish(AssistantOutcome(True, report.ok, report.summary), transcript, announce=announce)
 
     def _finish(self, outcome: AssistantOutcome, transcript: str, *, announce: bool = True) -> AssistantOutcome:

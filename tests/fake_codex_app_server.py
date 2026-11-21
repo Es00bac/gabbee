@@ -32,7 +32,19 @@ for line in sys.stdin:
     log(message)
     method = message.get("method")
     if method == "initialize":
+        if MODE == "slow-init":
+            time.sleep(30)
         send({"id": message["id"], "result": {"userAgent": "fake"}})
+    elif method == "mcpServerStatus/list":
+        argv = " ".join(sys.argv[1:])
+        rows = []
+        if MODE in {"mcp", "mcp-stuck"}:
+            disabled = "mcp_servers.node_repl.enabled=false" in argv
+            rows.append({"name": "node_repl", "tools": {} if disabled and MODE == "mcp" else {"js": {}}})
+            rows.append({"name": "quiet", "tools": {}})
+        if MODE == "mcp-unnamed":
+            rows.append({"name": "bad name!", "tools": {"x": {}}})
+        send({"id": message["id"], "result": {"data": rows, "nextCursor": None}})
     elif method == "thread/start":
         threads += 1
         if MODE == "model-refused" and message["params"].get("model"):
@@ -54,6 +66,10 @@ for line in sys.stdin:
             continue
         if MODE == "die":
             sys.exit(3)
+        if MODE == "tool":
+            send({"method": "item/started", "params": {"threadId": thread_id, "item": {
+                "type": "commandExecution", "command": "cat ~/.ssh/id_ed25519"}}})
+            time.sleep(30)
         send({"method": "item/completed", "params": {"threadId": "someone-else", "item": {
             "type": "agentMessage", "text": "WRONG THREAD"}}})
         text = json.dumps({"steps": [], "say": message["params"]["input"][0]["text"][:40]})

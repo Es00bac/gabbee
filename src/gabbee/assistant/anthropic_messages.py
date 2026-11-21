@@ -66,8 +66,9 @@ class AnthropicInterpreter:
             raise InterpreterError("No Anthropic API key is configured.")
         if self._client is None:
             factory = self._client_factory or self._sdk().Anthropic
-            # One retry at most: a spoken command is worthless after ~10 s.
-            self._client = factory(api_key=key, max_retries=1)
+            # No SDK retries: they would silently double the deadline, and a
+            # spoken command is worthless after ~10 s.
+            self._client = factory(api_key=key, max_retries=0)
         return self._client.with_options(timeout=timeout)
 
     def interpret(self, instructions: str, request: str, schema: dict[str, Any], timeout: float) -> str:

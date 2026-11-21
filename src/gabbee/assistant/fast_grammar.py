@@ -183,8 +183,12 @@ def _naming(text: str, original: str) -> Plan | None:
     name = spoken_name(rf"(?:rename|name|call|label|title) {tab}(?: to| as)? (?P<name>.+)")
     if name:
         return _one(Step("rename_tab", target="current", name=name[:128]))
-    name = spoken_name(rf"(?:name|call|label|nickname|remember) {_THIS}(?: to| as)? (?P<name>.+)")
-    if name and not re.match(r"(?:container|group|tab)\b", name, re.IGNORECASE):
+    # AGENT-GUARD: this writes a persistent name and succeeds silently, so the
+    # phrase must say "window". "call it a day", "name this meeting" and
+    # "remember that ..." go to the interpreter (or nowhere), never here.
+    window = r"(?:this |that |the current |the active |the |current |my |active )?window"
+    name = spoken_name(rf"(?:name|call|label|nickname) {window}(?: to| as)? (?P<name>.+)")
+    if name:
         return _one(Step("name_window", target="current", name=name[:128]))
     name = spoken_name(r"forget (?:the )?(?:window )?(?:name|named|called|nickname)(?: of)? (?P<name>.+)")
     if name:

@@ -109,10 +109,35 @@ def test_tile_into_a_named_tab_shows_the_tab_first():
     report = executor.run(Plan((Step("group_tile", target="current", destination="c1.t2", direction="right",
                                      number=0.3),)), snapshot)
     assert report.ok
+    # Showing the tab is the plan's first broker request, and a fresh capture
+    # replaces the hotkey's at the broker: the hotkey capture is retired, not
+    # spent later on a request it could no longer serve.
+    assert gateway.retired == ["hotkey"]
     assert gateway.requests == [
         ("activate-tab", {"kind": "container", "id": "cont-1"}, {"index": 2}, ""),
+        ("group-tile", {"kind": "window", "id": "id-web"},
+         {"destination": {"kind": "window", "id": "id-edit"}, "direction": "right", "ratio": 0.7}, ""),
+    ]
+
+
+def test_tiling_into_the_tab_that_is_already_showing_keeps_the_hotkey_capture():
+    executor, gateway, _backends, snapshot = harness()
+    assert executor.run(Plan((Step("group_tile", target="current", destination="c1.t1", direction="left"),)),
+                        snapshot).ok
+    assert gateway.requests == [
         ("group-tile", {"kind": "current"},
-         {"destination": {"kind": "window", "id": "id-edit"}, "direction": "right", "ratio": 0.7}, "hotkey"),
+         {"destination": {"kind": "window", "id": "id-term"}, "direction": "left"}, "hotkey"),
+    ]
+
+
+def test_hotkey_capture_is_never_spent_after_another_broker_request():
+    executor, gateway, _backends, snapshot = harness()
+    report = executor.run(Plan((Step("focus", target="w3"), Step("maximize", target="current", number=1.0))),
+                          snapshot)
+    assert report.ok and gateway.retired == ["hotkey"]
+    assert gateway.requests == [
+        ("focus", {"kind": "window", "id": "id-edit"}, {}, ""),
+        ("maximize", {"kind": "window", "id": "id-web"}, {"fraction": 1.0}, ""),
     ]
 
 
@@ -140,7 +165,7 @@ def test_tab_and_container_naming_and_recall():
         ("rename-tab", {"kind": "container", "id": "cont-1"}, {"name": "notes", "index": 2}, ""),
         ("rename", {"kind": "window", "id": "id-term"}, {"name": "Work"}, ""),
         ("activate-tab", {"kind": "container", "id": "cont-1"}, {"index": 2}, ""),
-        ("activate-tab", {"kind": "container", "id": "cont-1"}, {"index": 1}, ""),
+        # tab 1 is the one the scene shows as active: no request is sent
     ]
 
 
@@ -197,6 +222,43 @@ def test_files_system_menu_and_interaction_route_to_their_backends():
     assert [call[0] for call in backends.interaction.calls] == ["press_keys", "type_text", "click"]
 
 
+def test_menu_follows_a_focus_step_and_interaction_stops_when_focus_is_unknown():
+    executor, _gateway, backends, snapshot = harness()  # captured window is the browser, which has no menu
+    assert executor.run(Plan((Step("focus", target="w1"), Step("menu", text="File > New Tab"))), snapshot).ok
+    assert backends.menu.calls == [("activate", (":1.9", "/Menu", "File > New Tab"), {})]
+
+    executor, _gateway, backends, snapshot = harness()
+    report = executor.run(Plan((Step("close", target="current"), Step("press_keys", text="ctrl+t"))), snapshot)
+    assert not report.ok and "not ready" in report.summary and backends.interaction.calls == []
+
+    executor, _gateway, backends, snapshot = harness()
+    report = executor.run(Plan((Step("activate_tab", target="c1.t2"), Step("type_text", text="hi"))), snapshot)
+    assert not report.ok and backends.interaction.calls == []
+
+
+def test_keys_after_a_launch_wait_for_the_new_window_and_focus_it():
+    arrived = SceneWindow("id-new", "Terminal", "org.qindaqt.qqterm")
+    gateway = FakeGateway([scene(), scene(), scene((arrived,))])
+    executor, gateway, backends, snapshot = harness(gateway)
+    report = executor.run(Plan((Step("launch", name="org.qindaqt.QQTerm.desktop"),
+                                Step("type_text", text="hello"))), snapshot)
+    assert report.ok
+    assert gateway.requests == [("focus", {"kind": "window", "id": "id-new"}, {}, "")]
+    assert [call[0] for call in backends.interaction.calls] == ["type_text"]
+
+    executor, gateway, backends, snapshot = harness(FakeGateway([scene()]))
+    report = executor.run(Plan((Step("launch", name="kate.desktop"), Step("press_keys", text="ctrl+n"))), snapshot)
+    assert not report.ok and backends.interaction.calls == []
+
+
+def test_launch_never_places_an_ambiguous_newcomer():
+    dialog = SceneWindow("id-d1", "Update available", "updater")
+    other = SceneWindow("id-d2", "Something else", "other")
+    executor, gateway, _backends, snapshot = harness(FakeGateway([scene(), scene((dialog, other))]))
+    report = executor.run(Plan((Step("launch", name="kate.desktop", number=0.9),)), snapshot)
+    assert report.ok and "not appeared" in report.summary and gateway.requests == []
+
+
 def test_menu_needs_an_exported_menu_and_app_actions_need_edit_access():
     executor, _gateway, backends, snapshot = harness()  # current window id-web exports no menu
     assert "does not share its menu" in executor.run(Plan((Step("menu", text="File > Quit"),)), snapshot).summary
@@ -205,9 +267,9 @@ def test_menu_needs_an_exported_menu_and_app_actions_need_edit_access():
     report = executor.run(Plan((Step("app_action", target="d1", name="calc.set_cells", text="{}"),)), snapshot)
     assert not report.ok and "only allows reading" in report.summary and backends.agent.calls == []
     editable = DesktopSnapshot(scene=scene(), capture=Capture("h", "id-web", ""),
-                               documents=(AgentDocument("doc-1", "Budget", "sheet", "edit"),))
+                               documents=(AgentDocument("doc-1", "Budget", "sheet", "edit", "r7"),))
     assert executor.run(Plan((Step("app_action", target="d1", name="calc.set_cells", text='{"a":1}'),)), editable).ok
-    assert backends.agent.calls == [("invoke", ("doc-1", "calc.set_cells", '{"a":1}'), {})]
+    assert backends.agent.calls == [("invoke", ("doc-1", "calc.set_cells", '{"a":1}'), {"seen_revision": "r7"})]
 
 
 def test_a_backend_exception_is_a_failed_step_not_a_crash():

@@ -70,12 +70,18 @@ class PlanExecutor:
     def run(self, plan: Plan, snapshot: DesktopSnapshot,
             progress: Callable[[str], None] | None = None) -> PlanReport:
         results: list[StepResult] = []
-        # The hotkey's own capture is spent by the first step that targets the
-        # captured window with ``current``; see _window_request.
+        # The hotkey's own capture can only be the plan's FIRST broker
+        # request; see _window_request.
         self._hotkey_context = snapshot.capture.context_id
         self._snapshot = snapshot
+        # The window that keys, text and menu steps act on: the captured one
+        # until a step moves focus. ``None`` means "unknown", and interaction
+        # steps are refused rather than aimed at whatever happens to be focused.
+        self._focus_window: str | None = snapshot.current_window_id
+        self._steps = plan.steps
         try:
             for position, step in enumerate(plan.steps, start=1):
+                self._position = position
                 if progress is not None and len(plan.steps) > 1:
                     progress(f"Step {position} of {len(plan.steps)}…")
                 result = self._run_step(step)
@@ -135,14 +141,20 @@ class PlanExecutor:
         target = self._wire_target(resolved, as_container=as_container)
         # AGENT-CONTRACT (QindaQt ADR-0301): the hotkey captured the foreground
         # window and the broker rejects that capture if the foreground changed.
-        # Spend it, with a ``current`` target, on the first step aimed at the
-        # captured window so that guarantee still covers "this window". Every
-        # later step takes its own fresh context and names its subject by id.
-        if (self._hotkey_context and not as_container and resolved.kind == "window"
-                and resolved.window_id and resolved.window_id == capture.window_id
-                and operation in capture.capabilities):
-            context_id, self._hotkey_context = self._hotkey_context, ""
-            target = {"kind": "current"}
+        # The broker keeps ONE context per provider: capturing a fresh one
+        # replaces the hotkey's. So the hotkey capture is spent, with a
+        # ``current`` target, only when the plan's first broker request is
+        # aimed at the captured window; that request keeps the foreground
+        # guarantee. In every other case it is retired first, and each
+        # request takes a fresh context and names its subject by id.
+        if self._hotkey_context:
+            hotkey, self._hotkey_context = self._hotkey_context, ""
+            if (not as_container and resolved.kind == "window" and resolved.window_id
+                    and resolved.window_id == capture.window_id and operation in capture.capabilities):
+                context_id = hotkey
+                target = {"kind": "current"}
+            else:
+                self.backends.windows.retire(hotkey)
         result = self.backends.windows.request(operation, target, arguments, context_id=context_id)
         status = result.get("status", "unavailable")
         if status in {"accepted", "dispatched"}:
@@ -161,6 +173,10 @@ class PlanExecutor:
             tool = "activate_tab"
         if tool in _PLAIN_OPERATIONS:
             done = self._window_request(_PLAIN_OPERATIONS[tool], resolved, {})
+            if done.ok and tool == "focus" and resolved.window_id:
+                self._focus_window = resolved.window_id
+            elif done.ok and tool in {"close", "minimize"} and resolved.window_id == self._focus_window:
+                self._focus_window = None  # focus went wherever the desktop sent it
             return self._described(done, step, resolved)
         if tool == "maximize":
             return self._described(self._window_request("maximize", resolved, {"fraction": step.number}),
@@ -188,7 +204,10 @@ class PlanExecutor:
             index = resolved.tab_index if resolved.kind == "tab" else int(step.number or 0)
             if index < 1 or not resolved.container_id:
                 return StepResult(False, "That is not a tab I can switch to.")
-            return self._window_request("activate-tab", resolved, {"index": index}, as_container=True)
+            shown = self._show_tab(resolved.container_id, index)
+            if shown.ok:
+                self._focus_window = None
+            return shown
         if tool == "resize_split":
             return self._window_request("resize-split", resolved, {"ratio": step.number})
         if tool in {"group_tab", "group_tile"}:
@@ -208,8 +227,7 @@ class PlanExecutor:
             return StepResult(False, "Only a single window can be moved into a container.")
         if destination.kind == "tab" and step.tool == "group_tile":
             # A tile joins the page that is showing, so show that tab first.
-            shown = self._window_request("activate-tab", destination, {"index": destination.tab_index},
-                                         as_container=True)
+            shown = self._show_tab(destination.container_id, destination.tab_index)
             if not shown.ok:
                 return shown
         if not destination.addressable:
@@ -227,6 +245,20 @@ class PlanExecutor:
             share = step.number
             arguments["ratio"] = round(1 - share, 4) if step.direction in {"right", "down"} else share
         return self._window_request("group-tile", source, arguments)
+
+    def _show_tab(self, container_id: str, index: int) -> StepResult:
+        """Make ``index`` the container's visible tab; a no-op if it already is.
+
+        The broker refuses to activate the tab that is already active, so the
+        scene decides whether a request is needed at all.
+        """
+
+        scene = self._snapshot.scene
+        container = scene.container(container_id) if scene is not None else None
+        if container is not None and container.active_tab == index:
+            return StepResult(True)
+        target = Resolved("container", "", container_id, index, "")
+        return self._window_request("activate-tab", target, {"index": index}, as_container=True)
 
     # -- window nicknames ----------------------------------------------------
 
@@ -248,9 +280,15 @@ class PlanExecutor:
 
     def _launch(self, step: Step) -> StepResult:
         wants_placement = bool(step.region or step.number is not None or step.destination)
-        before = self.backends.windows.scene() if wants_placement else None
+        # Later key, text or menu steps are meant for the new window, so they
+        # also need it to exist first.
+        followed = any(later.family == "interact" for later in self._steps[self._position:])
+        before = self.backends.windows.scene() if wants_placement or followed else None
         launched = self.backends.apps.launch(step.name)
-        if not launched.ok or not wants_placement:
+        if not launched.ok:
+            return launched
+        self._focus_window = None
+        if not (wants_placement or followed):
             return launched
         if before is None or not before.addressable:
             return StepResult(True, launched.detail + " It could not be placed: the window list is unavailable.")
@@ -265,10 +303,18 @@ class PlanExecutor:
             fresh = [window for window in scene.windows if window.id not in known]
             if fresh:
                 wanted = step.name.removesuffix(".desktop").casefold()
-                arrived = next((w for w in fresh if w.app_id.casefold() == wanted), fresh[0])
+                # The application's own window; failing that, only an
+                # unambiguous newcomer (never "some dialog that just opened").
+                arrived = next((w for w in fresh if w.app_id.casefold() == wanted),
+                               fresh[0] if len(fresh) == 1 else None)
         if arrived is None:
             return StepResult(True, launched.detail + " Its window has not appeared yet, so it was not placed.")
         new_window = Resolved("window", arrived.id, arrived.container_id, 0, arrived.title)
+        if followed:
+            focused = self._window_request("focus", new_window, {})
+            self._focus_window = arrived.id if focused.ok else None
+        if not wants_placement:
+            return StepResult(True, launched.detail, arrived.id)
         if step.destination:
             follow = Step("group_tile" if step.direction else "group_tab", destination=step.destination,
                           direction=step.direction, number=step.number if step.direction else None)
@@ -318,11 +364,16 @@ class PlanExecutor:
             if document.access != "edit":
                 return StepResult(False, f"{document.title or 'That application'} only allows reading. "
                                          "Allow editing in its agent access setting.")
-            return self.backends.agent.invoke(document.document_id, step.name, step.text or "{}")
+            return self.backends.agent.invoke(document.document_id, step.name, step.text or "{}",
+                                              seen_revision=document.revision)
+        if self._focus_window is None:
+            # An earlier step moved focus somewhere this plan cannot name.
+            return StepResult(False, "The window for that is not ready, so nothing was pressed or typed.")
         if step.tool == "menu":
-            window = self._snapshot.current_window()
+            scene = self._snapshot.scene
+            window = scene.window(self._focus_window) if scene is not None else None
             if window is None or not window.menu_service:
-                return StepResult(False, "The current application does not share its menu.")
+                return StepResult(False, "That application does not share its menu.")
             return self.backends.menu.activate(window.menu_service, window.menu_path, step.text)
         interaction = self.backends.interaction
         if interaction is None:

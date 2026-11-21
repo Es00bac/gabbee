@@ -40,10 +40,16 @@ _FOLDERS: dict[str, tuple[str, str, tuple[str, ...]]] = {
     "local_share": ("", ".local/share", ("local share", "user data", "dot local share")),
     "config": ("", ".config", ("config", "configuration", "dot config", "settings folder")),
     "cache": ("", ".cache", ("cache", "dot cache")),
-    "trash": ("", "", ("trash", "rubbish", "garbage", "recycle bin", "bin", "trash can", "wastebasket")),
+    # Not bare "bin": "open bin" far more often means ~/.local/bin.
+    "trash": ("", "", ("trash", "rubbish", "garbage", "recycle bin", "trash can", "wastebasket")),
     "root": ("", "", ("root", "file system", "filesystem", "root folder", "root directory")),
     "tmp": ("", "", ("temp", "tmp", "temporary files")),
 }
+
+_RUNNABLE_SUFFIXES = frozenset({
+    ".desktop", ".sh", ".bash", ".zsh", ".fish", ".py", ".pl", ".rb", ".js", ".appimage", ".run", ".bin",
+    ".exe", ".msi", ".bat", ".cmd", ".jar", ".deb", ".rpm", ".flatpakref", ".lnk", ".url", ".service",
+})
 
 _SPOKEN = {
     synonym: key for key, (_xdg, _relative, synonyms) in _FOLDERS.items() for synonym in synonyms
@@ -168,7 +174,19 @@ class FileActions:
         path = self.resolve_path(spoken_path)
         if path is None:
             return StepResult(False, f"{spoken_path!r} does not exist.")
-        return self._open(str(path), f"Opened {path.name or str(path)}.")
+        if path.is_dir():
+            return self._open(str(path), f"Opened {path.name or str(path)}.")
+        # AGENT-GUARD: "open" on a file means "show me this document". The
+        # default handler for a launcher, script or binary would run it, so
+        # those are refused, as is anything outside the user's own files.
+        home = self.home.resolve()
+        relative = path.relative_to(home).parts if path.is_relative_to(home) else None
+        if relative is None or any(part.startswith(".") for part in relative):
+            return StepResult(False, "I only open documents inside your home folder.")
+        if (not path.is_file() or os.access(path, os.X_OK)
+                or path.suffix.casefold() in _RUNNABLE_SUFFIXES):
+            return StepResult(False, f"{path.name} is a program or launcher, not a document.")
+        return self._open(str(path), f"Opened {path.name}.")
 
     def empty_trash(self) -> StepResult:
         gio = shutil.which("gio")

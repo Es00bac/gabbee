@@ -20,7 +20,7 @@ from typing import Callable, Iterable, Sequence
 from .plan import StepResult
 
 Runner = Callable[[Sequence[str]], subprocess.CompletedProcess]
-_ID = re.compile(r"[A-Za-z0-9_.+-]{1,200}\.desktop")
+_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.+-]{0,199}\.desktop")
 _STOP = frozenset(
     "a an and app application at by for in into my of on open launch start run the this to up window with".split()
 )

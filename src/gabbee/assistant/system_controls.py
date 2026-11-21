@@ -57,7 +57,11 @@ class SystemControls:
         busctl = self._which("busctl")
         if not busctl:
             return None
-        done = self._call([busctl, "--json=short", *arguments])
+        # AGENT-GUARD: busctl permutes options; "--" keeps every later
+        # argument (bus names, object paths, values read from a bus) data.
+        options = [item for item in arguments if item == "--user"]
+        rest = [item for item in arguments if item != "--user"]
+        done = self._call([busctl, "--json=short", *options, "--", *rest])
         if done is None or done.returncode != 0:
             return None
         try:
@@ -119,7 +123,8 @@ class SystemControls:
             "org.qindaqt.Display1", "GetBrightness")
         try:
             _version, epoch, _topology, revision, rows = data[0]
-            usable = [(str(row[0]), int(row[3])) for row in rows if row[1] and row[2]]
+            usable = [(str(row[0]), int(row[3])) for row in rows
+                      if row[1] and row[2] and re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", str(row[0]))]
         except (TypeError, ValueError, IndexError):
             return None
         return (str(epoch), int(revision), usable) if usable else None
@@ -137,7 +142,7 @@ class SystemControls:
                 maximum = int((device / "max_brightness").read_text()[:32].strip())
             except (OSError, ValueError):
                 continue
-            if maximum > 0:
+            if maximum > 0 and re.fullmatch(r"[A-Za-z0-9_.:-]{1,64}", device.name):
                 found.append((device.name, current, maximum))
         return found
 
@@ -160,7 +165,7 @@ class SystemControls:
             epoch, revision, rows = display
             for stable_id, _value in rows:
                 done = self._call([
-                    busctl, "--user", "--json=short", "call", "org.qindaqt.Display1",
+                    busctl, "--user", "--json=short", "--", "call", "org.qindaqt.Display1",
                     "/org/qindaqt/Display1", "org.qindaqt.Display1", "SetOutputBrightness",
                     "(stsu)", epoch, str(revision), stable_id, str(round(target / 100 * DISPLAY_SCALE)),
                 ])
@@ -177,7 +182,7 @@ class SystemControls:
             if not busctl:
                 break
             done = self._call([
-                busctl, "call", "org.freedesktop.login1", "/org/freedesktop/login1/session/auto",
+                busctl, "--", "call", "org.freedesktop.login1", "/org/freedesktop/login1/session/auto",
                 "org.freedesktop.login1.Session", "SetBrightness", "ssu", "backlight", name,
                 str(max(1, round(target / 100 * maximum))),
             ])
@@ -202,7 +207,8 @@ class SystemControls:
             "--user", "call", "org.freedesktop.DBus", "/org/freedesktop/DBus",
             "org.freedesktop.DBus", "ListNames")
         try:
-            names = [name for name in data[0] if isinstance(name, str) and name.startswith("org.mpris.MediaPlayer2.")]
+            names = [name for name in data[0] if isinstance(name, str)
+                     and re.fullmatch(r"org\.mpris\.MediaPlayer2\.[A-Za-z0-9_.-]{1,200}", name)]
         except (TypeError, IndexError):
             return []
         return sorted(names)
@@ -228,7 +234,7 @@ class SystemControls:
         playing = [player for player in players if self._playing(player)]
         player = (playing or players)[0]
         done = self._call([
-            busctl, "--user", "call", player, "/org/mpris/MediaPlayer2",
+            busctl, "--user", "--", "call", player, "/org/mpris/MediaPlayer2",
             "org.mpris.MediaPlayer2.Player", method,
         ])
         if done is None or done.returncode != 0:

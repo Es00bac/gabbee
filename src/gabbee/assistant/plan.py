@@ -75,20 +75,6 @@ _COLOR = re.compile(r"#[0-9a-fA-F]{6}")
 _KEYS = re.compile(r"[A-Za-z0-9_]+(?:\+[A-Za-z0-9_]+){0,4}")
 _REFERENCE = re.compile(r"[^\x00-\x1f\x7f]{1,128}")
 
-# AGENT-GUARD: a step that destroys something needs the user to have *said*
-# so. A model that turns "open trash" into empty_trash, or "focus the editor"
-# into close, is stopped here rather than trusted. Keep these word lists
-# conservative; a missed synonym costs a retry, a false match costs data.
-DESTRUCTIVE_EVIDENCE: dict[str, tuple[frozenset[str], ...]] = {
-    "close": (frozenset({"close", "closed", "quit", "exit", "kill", "dismiss", "shut"}),),
-    "empty_trash": (
-        frozenset({"empty", "clear", "purge", "dump"}),
-        frozenset({"trash", "bin", "rubbish", "garbage", "recycle"}),
-    ),
-    "lock_screen": (frozenset({"lock"}),),
-}
-
-
 class PlanError(ValueError):
     """An interpreter reply that must not be executed."""
 
@@ -191,9 +177,15 @@ def _clean(value: Any, limit: int, label: str) -> str:
 def _number(value: Any, label: str) -> float | None:
     if value is None:
         return None
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise PlanError(f"{label} must be a finite number.")
-    return float(value)
+    try:
+        number = float(value)  # a huge JSON integer overflows here
+    except (OverflowError, ValueError) as exc:
+        raise PlanError(f"{label} must be a finite number.") from exc
+    if not math.isfinite(number) or abs(number) > 1e9:
+        raise PlanError(f"{label} must be a finite number.")
+    return number
 
 
 def normalize_fraction(value: float, *, low: float, high: float, label: str) -> float:
@@ -326,8 +318,8 @@ def _validate_step(raw: Mapping[str, Any]) -> Step:
         if not _KEYS.fullmatch(text):
             raise PlanError("press_keys needs a chord such as ctrl+shift+t.")
     elif tool == "type_text":
-        if not text:
-            raise PlanError("type_text needs text.")
+        if not text or any(char in text for char in "\n\r\t"):
+            raise PlanError("type_text needs one line of text.")
 
     return Step(
         tool=tool, target=target, destination=destination, name=name, text=text,
@@ -339,9 +331,11 @@ def parse_plan(payload: Any, *, source: str = "model") -> Plan:
     """Validate one interpreter reply. Raises ``PlanError``; never repairs."""
 
     if isinstance(payload, (str, bytes)):
+        if len(payload) > 64_000:
+            raise PlanError("The interpreter reply is too large.")
         try:
             payload = json.loads(payload)
-        except ValueError as exc:
+        except (ValueError, RecursionError) as exc:
             raise PlanError("The interpreter did not return JSON.") from exc
     if not isinstance(payload, Mapping):
         raise PlanError("The interpreter reply is not an object.")
@@ -357,30 +351,6 @@ def parse_plan(payload: Any, *, source: str = "model") -> Plan:
         steps.append(_validate_step(item))
     say = _clean(payload.get("say", ""), MAX_TEXT, "say")
     return Plan(tuple(steps), say, source)
-
-
-def _words(transcript: str) -> set[str]:
-    return set(re.findall(r"[a-z']+", transcript.casefold()))
-
-
-def missing_evidence(plan: Plan, transcript: str) -> str:
-    """Name the first destructive step the transcript does not ask for."""
-
-    spoken = _words(transcript)
-    closes = 0
-    for step in plan.steps:
-        # AGENT-GUARD: typed text must be the speaker's own words. Window
-        # titles and menu labels reach the model as data; this keeps a hostile
-        # title from getting a command line typed into a focused terminal.
-        if step.tool == "type_text" and not _words(step.text) <= spoken:
-            return step.tool
-        groups = DESTRUCTIVE_EVIDENCE.get(step.tool)
-        if groups and not all(spoken & group for group in groups):
-            return step.tool
-        closes += step.tool == "close"
-    if closes > 1 and not spoken & {"all", "every", "everything", "both", "each", "and"}:
-        return "close"
-    return ""
 
 
 @dataclass(slots=True)

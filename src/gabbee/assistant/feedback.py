@@ -8,6 +8,7 @@ candidates it needs them to name.
 
 from __future__ import annotations
 
+import html
 import re
 import shutil
 import subprocess
@@ -37,12 +38,18 @@ class Notifier:
         if not busctl:
             return
         try:
+            # AGENT-GUARD: the body is model- and application-supplied text.
+            # "--" ends busctl's option parsing (it permutes options, so a
+            # body starting with "--address=unixexec:..." would otherwise run
+            # a program), and the text is escaped because notification bodies
+            # are markup.
             done = self._run([
-                busctl, "--user", "call", "org.freedesktop.Notifications", "/org/freedesktop/Notifications",
+                busctl, "--user", "--", "call", "org.freedesktop.Notifications",
+                "/org/freedesktop/Notifications",
                 "org.freedesktop.Notifications", "Notify", "susssasa{sv}i",
                 "Gabbee", str(self._last_id), "gabbee",
                 "Voice command" if not failed else "Voice command not done",
-                message.strip()[:300],
+                html.escape(" ".join(message.split())[:300], quote=False),
                 "0",
                 "1", "transient", "b", "true",
                 "7000" if failed else "3500",

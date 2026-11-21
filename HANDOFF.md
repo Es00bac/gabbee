@@ -16,12 +16,18 @@ It depends on two additions to QindaQt's `WindowManagement1` (ADR-0462):
 `DescribeScene` and `rename-tab`. Against an older desktop the assistant
 degrades to "this window" commands and title-addressed windows.
 
-Evidence: 576 tests and 22 subtests pass on a private bus (`dbus-run-session`,
-offscreen), 153 of them new. The real Codex interpreter produced a sensible
-plan for 19 of 19 varied commands against a synthetic desktop description, at
-3–7 s each. Not yet exercised: a microphone-to-action run in an installed
-session, the Anthropic provider against the real API (no key was available),
-and menus or QindaTK actions against a live application.
+Evidence: 633 tests and 22 subtests pass on a private bus (`dbus-run-session`,
+offscreen), 210 of them new. The real Codex interpreter, started locked down
+(five configured MCP servers disabled by name, zero tool servers verified
+through `mcpServerStatus/list`), produced a sensible plan for varied commands
+against a synthetic desktop description, at 3–7 s each. An independent review
+of the first candidate found that a model reply could reach `busctl` as an
+option, that the spoken-evidence guards were bypassable, that the hotkey
+capture was spent after the broker had replaced it, and that the Codex thread
+inherited the user's tools; all are repaired and covered by tests. Not yet
+exercised: a microphone-to-action run in an installed session, the Anthropic
+provider against the real API (no key was available), and menus or QindaTK
+actions against a live application.
 
 ## 2026-09-30 — Native window command source checkpoint
 

@@ -12,10 +12,14 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+import re
 import threading
 from typing import Iterable
 
 MAX_ALIASES = 64
+# Names the snapshot already gives a meaning to must not be shadowed.
+_RESERVED = re.compile(r"(?:[wcd]\d+(?:\.t\d+)?|current(?:[ _](?:window|container|tab))?|this|it|active)",
+                       re.IGNORECASE)
 
 
 class WindowAliases:
@@ -66,8 +70,8 @@ class WindowAliases:
             return next((spoken for spoken, known in self._names.values() if known == window_id), "")
 
     def assign(self, name: str, window_id: str) -> bool:
-        name = name.strip()[:128]
-        if not name or not window_id:
+        name = " ".join(name.split())[:128]
+        if not name or not window_id or _RESERVED.fullmatch(name):
             return False
         with self._lock:
             # One name per window: renaming replaces the earlier name.

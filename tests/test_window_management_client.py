@@ -40,13 +40,19 @@ class _Endpoint(QObject):
             loop = QEventLoop()
             QTimer.singleShot(150, loop.quit)
             loop.exec()
-        result = {"version": 1, "status": "accepted", "contextId": f"ctx-{self.begins}", "capabilities": ["focus", "maximize"]}
+        # Like the real broker: a new capture replaces this provider's old one.
+        self.live_context = f"ctx-{self.begins}"
+        result = {"version": 1, "status": "accepted", "contextId": self.live_context,
+                  "windowId": "w-captured", "capabilities": ["focus", "maximize"]}
         return QByteArray(json.dumps(result).encode())
 
     @pyqtSlot(str, QByteArray, result=QByteArray)
     def ExecuteCommand(self, context_id: str, request: QByteArray) -> QByteArray:
         decoded = json.loads(bytes(request).decode())
         self.executes.append((context_id, decoded))
+        if context_id != getattr(self, "live_context", context_id):
+            return QByteArray(json.dumps({"version": 1, "status": "stale", "message": "expired"}).encode())
+        self.live_context = ""  # single use
         return QByteArray(json.dumps({"version": 1, "status": "accepted", "message": "Done."}).encode())
 
     @pyqtSlot(str, result=QByteArray)
@@ -197,6 +203,54 @@ class WindowManagementClientBusTests(unittest.TestCase):
         self.assertEqual([context for context, _request in self.endpoint.executes], ["ctx-1", "ctx-2"])
         self.assertEqual((outcome["first"]["status"], outcome["second"]["status"]), ("accepted", "accepted"))
         self.assertEqual(self.client.begin_blocking()["status"], "unavailable")  # refused on the UI thread
+
+    def _plan(self, steps, capture_window="w-captured"):
+        """Run a plan through the real executor, gateway and client."""
+        import threading
+        from gabbee.assistant.aliases import WindowAliases
+        from gabbee.assistant.executor import Backends, PlanExecutor
+        from gabbee.assistant.plan import Plan
+        from gabbee.assistant.snapshot import DesktopSnapshot
+        from gabbee.assistant.window_gateway import Capture, WindowGateway
+
+        hotkey = self._await(self.client.begin)
+        self.assertEqual(hotkey["status"], "accepted")
+        gateway = WindowGateway(lambda: self.client, sleep=lambda _seconds: None)
+        executor = PlanExecutor(Backends(windows=gateway, aliases=WindowAliases(), apps=None, files=None,
+                                         system=None, agent=None, menu=None))
+        outcome: dict = {}
+
+        def work() -> None:
+            snapshot = DesktopSnapshot(scene=gateway.scene(), capture=Capture(
+                hotkey["contextId"], capture_window, "", frozenset(hotkey["capabilities"])))
+            outcome["report"] = executor.run(Plan(tuple(steps)), snapshot)
+
+        worker = threading.Thread(target=work)
+        worker.start()
+        self.assertTrue(self._spin_until(lambda: not worker.is_alive(), timeout=15))
+        worker.join()
+        return hotkey["contextId"], outcome["report"]
+
+    def test_plan_spends_the_hotkey_capture_first_then_fresh_contexts(self) -> None:
+        from gabbee.assistant.plan import Step
+
+        hotkey, report = self._plan([Step("maximize", target="current", number=0.9), Step("focus", target="w2")])
+        self.assertTrue(report.ok, report.summary)
+        self.assertEqual([context for context, _request in self.endpoint.executes], [hotkey, "ctx-2"])
+        self.assertEqual(self.endpoint.executes[0][1]["target"], {"kind": "current"})
+        self.assertEqual(self.endpoint.executes[1][1]["target"], {"kind": "window", "id": "w-1"})
+
+    def test_plan_that_starts_elsewhere_retires_the_hotkey_capture_and_still_works(self) -> None:
+        # The regression the review found: the broker keeps one context per
+        # provider, so "focus the editor and maximize this window" must not
+        # try to spend the hotkey capture after the focus step replaced it.
+        from gabbee.assistant.plan import Step
+
+        hotkey, report = self._plan([Step("focus", target="w2"), Step("maximize", target="current", number=1.0)])
+        self.assertTrue(report.ok, report.summary)
+        self.assertEqual(self.endpoint.cancels, [hotkey])
+        self.assertEqual([context for context, _request in self.endpoint.executes], ["ctx-2", "ctx-3"])
+        self.assertEqual(self.endpoint.executes[1][1]["target"], {"kind": "window", "id": "w-captured"})
 
     def test_non_voice_unique_connection_is_denied_before_begin(self) -> None:
         stranger = QDBusConnection.connectToBus(QDBusConnection.BusType.SessionBus, "gabbee-window-test-stranger")

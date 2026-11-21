@@ -341,16 +341,26 @@ class WindowManagementClient(QObject):
             return {"status": "unavailable", "message": "Window commands must run off the UI thread."}
         event = threading.Event()
         result: list[dict[str, Any]] = []
+        abandoned = threading.Event()
 
         def completed(value: dict[str, Any]) -> None:
-            if not event.is_set():
-                result.append(value)
-                event.set()
+            # Runs on the Qt thread. A capture that arrives after the caller
+            # gave up belongs to nobody: cancel it instead of leaving it live.
+            if abandoned.is_set():
+                context_id = value.get("contextId")
+                if value.get("status") == "accepted" and isinstance(context_id, str) and context_id:
+                    self.cancel(context_id)
+                return
+            result.append(value)
+            event.set()
 
         signal.emit(completed)
-        # Owner resolution adds up to four bus round trips before the call.
-        if not event.wait((TIMEOUT_MS / 1000) * 2 + 1):
-            return {"status": "resource-limit", "message": timeout_message}
+        # Owner resolution adds up to four bus round trips around the call,
+        # each bounded by TIMEOUT_MS.
+        if not event.wait((TIMEOUT_MS / 1000) * 5 + 1):
+            abandoned.set()
+            if not result:
+                return {"status": "resource-limit", "message": timeout_message}
         return result[0]
 
     def begin_blocking(self) -> dict[str, Any]:

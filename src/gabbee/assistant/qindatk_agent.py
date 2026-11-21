@@ -12,9 +12,11 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 import json
+import re
 import secrets
 import shutil
 import subprocess
+import time
 from typing import Any, Callable, Sequence
 
 from .plan import StepResult
@@ -23,6 +25,9 @@ Runner = Callable[[Sequence[str]], subprocess.CompletedProcess]
 MAX_DOCUMENTS = 6
 MAX_ACTIONS = 24
 MAX_SCHEMA_CHARS = 700
+# Reading context must never hold a spoken command up for long.
+LISTING_BUDGET_SECONDS = 3.0
+_IDENT = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:{}-]{0,127}")
 
 
 @dataclass(frozen=True, slots=True)
@@ -44,7 +49,7 @@ class AgentDocument:
 
 
 def _run(argv: Sequence[str]) -> subprocess.CompletedProcess:
-    return subprocess.run(list(argv), check=False, capture_output=True, text=True, timeout=6)
+    return subprocess.run(list(argv), check=False, capture_output=True, text=True, timeout=3)
 
 
 class QindaTkAgent:
@@ -68,16 +73,21 @@ class QindaTkAgent:
     def documents(self, *, with_actions: bool = True) -> list[AgentDocument]:
         """Granted open documents, with the actions of editable ones."""
 
+        started = time.monotonic()
         listing = self._client("documents")
         rows = listing.get("documents", []) if isinstance(listing, dict) else []
         documents = []
         for row in rows[:MAX_DOCUMENTS]:
             if not isinstance(row, dict) or not isinstance(row.get("document_id"), str):
                 continue
+            # Ids come from the application; they become argv, so they must
+            # look like ids and can never start with "-".
+            if not _IDENT.fullmatch(row["document_id"]):
+                continue
             access = str(row.get("access", "")).casefold()
             actions: tuple[AgentAction, ...] = ()
             revision = ""
-            if with_actions and access == "edit":
+            if with_actions and access == "edit" and time.monotonic() - started < LISTING_BUDGET_SECONDS:
                 actions, revision = self._actions(row["document_id"])
             documents.append(AgentDocument(
                 document_id=row["document_id"],
@@ -95,7 +105,7 @@ class QindaTkAgent:
             return (), ""
         actions = []
         for row in listing.get("actions", [])[:MAX_ACTIONS]:
-            if not isinstance(row, dict) or not isinstance(row.get("id"), str):
+            if not isinstance(row, dict) or not isinstance(row.get("id"), str) or not _IDENT.fullmatch(row["id"]):
                 continue
             schema = json.dumps(row.get("inputSchema", {}), separators=(",", ":"), ensure_ascii=False)
             if len(schema) > MAX_SCHEMA_CHARS:
@@ -108,12 +118,21 @@ class QindaTkAgent:
             ))
         return tuple(actions), str(listing.get("revision", ""))
 
-    def invoke(self, document_id: str, action_id: str, arguments_json: str) -> StepResult:
-        """Invoke one action against the document's *current* revision."""
+    def invoke(self, document_id: str, action_id: str, arguments_json: str, *,
+               seen_revision: str = "") -> StepResult:
+        """Invoke one action against the revision the interpreter was shown.
+
+        ``seen_revision`` is the revision listed when the plan was made. If
+        the document changed since (a different selection, an edit), the
+        application refuses the stale revision instead of applying a plan
+        that was written for other content.
+        """
 
         binary = self._which("qinda-agent")
         if not binary:
             return StepResult(False, "The QindaTK agent client is not installed.")
+        if not _IDENT.fullmatch(document_id) or not _IDENT.fullmatch(action_id):
+            return StepResult(False, "That is not an action this application offers.")
         listing = self._client("actions", document_id)
         if not isinstance(listing, dict) or not listing.get("revision"):
             return StepResult(False, "That application is not sharing this document with agents.")
@@ -130,7 +149,7 @@ class QindaTkAgent:
             done = self._run([
                 binary, "invoke", document_id, action_id,
                 "--args", arguments_json or "{}",
-                "--if-revision", str(listing["revision"]),
+                "--if-revision", seen_revision or str(listing["revision"]),
                 "--request-id", "gabbee-" + secrets.token_hex(8),
             ])
         except (OSError, subprocess.SubprocessError) as exc:

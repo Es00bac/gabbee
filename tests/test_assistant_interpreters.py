@@ -19,12 +19,16 @@ FAKE = Path(__file__).with_name("fake_codex_app_server.py")
 def codex(tmp_path, mode, **kwargs):
     log = tmp_path / "wire.jsonl"
 
+    launches = []
+
     def popen(argv, **options):
-        assert argv[1:] == ["app-server"]
+        assert argv[:2] == ["codex", "app-server"]
+        launches.append(argv[2:])
         environment = {"FAKE_CODEX_MODE": mode, "FAKE_CODEX_LOG": str(log), "PATH": "/usr/bin:/bin"}
-        return subprocess.Popen([sys.executable, str(FAKE)], env=environment, **options)
+        return subprocess.Popen([sys.executable, str(FAKE), *argv[2:]], env=environment, **options)
 
     interpreter = CodexAppServerInterpreter(workdir=tmp_path / "work", binary="codex", popen=popen, **kwargs)
+    interpreter.launches = launches  # type: ignore[attr-defined]
     return interpreter, log
 
 
@@ -43,7 +47,9 @@ def test_codex_turn_is_ephemeral_read_only_and_schema_constrained(tmp_path):
         interpreter.close()
     sent = wire(log)
     methods = [message.get("method") for message in sent]
-    assert methods == ["initialize", "initialized", "thread/start", "turn/start", "thread/start", "turn/start"]
+    assert methods == ["initialize", "initialized", "mcpServerStatus/list", "thread/start", "turn/start",
+                       "thread/start", "turn/start"]
+    sent = [message for message in sent if message.get("method") != "mcpServerStatus/list"]
     thread = sent[2]["params"]
     assert thread["baseInstructions"] == "INSTRUCTIONS" and thread["model"] == "gpt-small"
     assert (thread["sandbox"], thread["approvalPolicy"], thread["ephemeral"]) == ("read-only", "never", True)
@@ -79,6 +85,80 @@ def test_codex_failures_are_reported_and_the_server_is_not_reused(tmp_path, mode
     with pytest.raises(InterpreterError, match=fragment):
         interpreter.interpret("I", "x", {}, 1.5 if mode == "hang" else 10)
     assert not interpreter._running()
+
+
+def test_codex_starts_with_tool_features_off_and_web_search_disabled(tmp_path):
+    interpreter, _log = codex(tmp_path, "ok")
+    try:
+        interpreter.interpret("I", "x", {}, 10)
+    finally:
+        interpreter.close()
+    flags = interpreter.launches[0]
+    disabled = [flags[index + 1] for index, flag in enumerate(flags) if flag == "--disable"]
+    assert {"apps", "plugins", "shell_tool", "browser_use", "computer_use", "multi_agent"} <= set(disabled)
+    assert flags[-2:] == ["-c", 'web_search="disabled"']
+
+
+def test_codex_disables_tool_servers_by_name_and_verifies_before_use(tmp_path):
+    interpreter, log = codex(tmp_path, "mcp")
+    try:
+        assert json.loads(interpreter.interpret("I", "x", {}, 15))["say"] == "x"
+        interpreter.close()
+        interpreter.interpret("I", "y", {}, 15)  # the name is remembered: one start
+    finally:
+        interpreter.close()
+    assert len(interpreter.launches) == 3
+    assert "mcp_servers.node_repl.enabled=false" not in " ".join(interpreter.launches[0])
+    for later in interpreter.launches[1:]:
+        assert ["-c", "mcp_servers.node_repl.enabled=false"] == later[-4:-2]
+    methods = [message.get("method") for message in wire(log)]
+    assert methods.index("thread/start") > [i for i, m in enumerate(methods) if m == "mcpServerStatus/list"][1]
+
+
+@pytest.mark.parametrize("mode", ["mcp-stuck", "mcp-unnamed"])
+def test_codex_refuses_to_run_while_any_tool_server_stays_enabled(tmp_path, mode):
+    interpreter, log = codex(tmp_path, mode)
+    with pytest.raises(InterpreterError, match="tool servers enabled"):
+        interpreter.interpret("I", "x", {}, 15)
+    assert not interpreter._running()
+    assert "thread/start" not in [message.get("method") for message in wire(log)]
+
+
+def test_codex_tool_attempt_kills_the_server_and_fails_the_command(tmp_path):
+    interpreter, _log = codex(tmp_path, "tool")
+    started = __import__("time").monotonic()
+    with pytest.raises(InterpreterError, match="tried to use a tool"):
+        interpreter.interpret("I", "x", {}, 20)
+    assert __import__("time").monotonic() - started < 10
+    assert not interpreter._running()
+
+
+def test_codex_prewarm_cleans_up_a_server_that_never_initializes(tmp_path, monkeypatch):
+    monkeypatch.setattr("gabbee.assistant.codex_app_server.START_TIMEOUT", 1.0)
+    interpreter, _log = codex(tmp_path, "slow-init")
+    interpreter.prewarm()
+    deadline = __import__("time").monotonic() + 8
+    while interpreter._call_lock.locked() or not interpreter.launches:
+        assert __import__("time").monotonic() < deadline
+        __import__("time").sleep(0.05)
+    assert interpreter._server is None and not interpreter._running()
+
+
+def test_codex_prewarm_leaves_a_ready_server_with_an_idle_timer(tmp_path):
+    interpreter, _log = codex(tmp_path, "ok", idle_seconds=0.4)
+    try:
+        interpreter.prewarm()
+        deadline = __import__("time").monotonic() + 8
+        while not interpreter._running():
+            assert __import__("time").monotonic() < deadline
+            __import__("time").sleep(0.05)
+        process = interpreter._server.process
+        while interpreter._server is not None:
+            assert __import__("time").monotonic() < deadline
+            __import__("time").sleep(0.05)
+        process.wait(timeout=5)  # idle shutdown terminates and reaps the child
+    finally:
+        interpreter.close()
 
 
 def test_codex_falls_back_to_the_account_model_when_the_small_one_is_refused(tmp_path):
@@ -133,7 +213,7 @@ def test_anthropic_request_shape_and_reply():
     interpreter = AnthropicInterpreter(api_key=lambda: "sk-test", client_factory=fake.factory)
     assert interpreter.available() == (True, "")
     assert interpreter.interpret("INSTRUCTIONS", "REQUEST", plan_schema(), 9.0) == '{"steps":[],"say":"hi"}'
-    assert fake.constructed == [{"api_key": "sk-test", "max_retries": 1}] and fake.options == [{"timeout": 9.0}]
+    assert fake.constructed == [{"api_key": "sk-test", "max_retries": 0}] and fake.options == [{"timeout": 9.0}]
     request = fake.requests[0]
     assert request["model"] == "claude-haiku-5-5" and request["max_tokens"] >= 2048
     assert request["system"] == [{"type": "text", "text": "INSTRUCTIONS", "cache_control": {"type": "ephemeral"}}]

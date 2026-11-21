@@ -138,6 +138,35 @@ class VoiceAssistantTests(unittest.TestCase):
             self.assertEqual(gateway.retired, ["hotkey"])
             self.assertTrue(statuses[-1][1])
 
+    def test_close_of_a_window_that_was_not_named_is_refused(self):
+        fake = FakeInterpreter({"steps": [step("close", target="w2")], "say": ""})
+        made, gateway, _backends, _statuses = assistant(fake)
+        outcome = made.interpret("close the editor", CAPTURE)  # w2 is "Docs" in firefox
+        self.assertFalse(outcome.ok)
+        self.assertIn("did not name it", outcome.message)
+        self.assertEqual(gateway.requests, [])
+
+    def test_hostile_replies_and_broken_helpers_never_leak_the_capture(self):
+        made, gateway, _backends, _statuses = assistant(FakeInterpreter("[" * 100_000))
+        self.assertFalse(made.interpret("mumble", CAPTURE).ok)
+        self.assertEqual(gateway.retired, ["hotkey"])
+
+        made, gateway, backends, _statuses = assistant(FakeInterpreter({"steps": [], "say": ""}))
+        gateway.scene = lambda: (_ for _ in ()).throw(RuntimeError("bus gone"))
+        outcome = made.interpret("mumble", CAPTURE)
+        self.assertTrue(outcome.handled)
+        self.assertIn("RuntimeError", outcome.message)
+        self.assertEqual(gateway.retired, ["hotkey"])
+        self.assertTrue(made.fast("switch to bob", Capture("h2", "", "")) is None)
+
+    def test_a_hostile_say_is_only_ever_displayed(self):
+        shown = []
+        payload = "--address=unixexec:path=/bin/sh,argv1=-c,argv2=touch /tmp/pwned"
+        made, _gateway, _backends, _statuses = assistant(FakeInterpreter({"steps": [], "say": payload}))
+        made._notify = lambda message, failed: shown.append(message)
+        made.interpret("mumble", CAPTURE)
+        self.assertEqual(shown, [payload])
+
     def test_destructive_plan_without_spoken_evidence_is_refused(self):
         fake = FakeInterpreter({"steps": [step("close", target="w2")], "say": ""})
         made, gateway, _backends, _statuses = assistant(fake)
@@ -194,10 +223,15 @@ class VoiceAssistantTests(unittest.TestCase):
 
         notifier = Notifier(runner=runner, which=lambda name: f"/usr/bin/{name}")
         notifier.show("Opened Firefox.", failed=False)
-        notifier.show("Which one?", failed=True)
-        self.assertEqual(calls[0][8:13], ["Gabbee", "0", "gabbee", "Voice command", "Opened Firefox."])
-        self.assertEqual(calls[1][9], "41")  # replaces the earlier bubble
-        self.assertEqual(calls[1][11], "Voice command not done")
+        notifier.show("--address=unixexec:path=/bin/sh <a href='x'>Which</a>\none?", failed=True)
+        self.assertEqual(calls[0][:4], ["/usr/bin/busctl", "--user", "--", "call"])
+        self.assertEqual(calls[0][9:14], ["Gabbee", "0", "gabbee", "Voice command", "Opened Firefox."])
+        self.assertEqual(calls[1][10], "41")  # replaces the earlier bubble
+        self.assertEqual(calls[1][12], "Voice command not done")
+        # Option-looking, markup-bearing text stays one escaped data argument
+        # after the "--" terminator.
+        self.assertEqual(calls[1][13], "--address=unixexec:path=/bin/sh &lt;a href='x'&gt;Which&lt;/a&gt; one?")
+        self.assertLess(calls[1].index("--"), calls[1].index(calls[1][13]))
         quiet = Notifier(mode="failures", runner=runner, which=lambda name: f"/usr/bin/{name}")
         quiet.show("fine", failed=False)
         Notifier(mode="none", runner=runner, which=lambda name: name).show("x", failed=True)

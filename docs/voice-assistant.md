@@ -48,10 +48,31 @@ failure or "which one?" question, is shown as a short desktop notification.
 | `anthropic` | The official `anthropic` SDK and the Messages API with structured outputs | `claude-haiku-5-5`, low effort |
 
 Codex uses your existing ChatGPT sign-in through the Codex program itself;
-Gabbee never reads the Codex credential files. Each command runs in its own
-ephemeral, read-only thread, and any tool or approval request from the server
-is refused. Measured on a Ryzen 9 3900X: the server warms in about 1.5 s while
-you are still speaking, and an interpreted command takes about 3–5 s.
+Gabbee never reads the Codex credential files. Measured on a Ryzen 9 3900X:
+the server warms in 2–6 s while you are still speaking (the first start of a
+session is the slow one), and an interpreted command takes about 3–5 s. The
+server is started when the command key goes down, whether or not the phrase
+ends up needing it, and exits after fifteen quiet minutes.
+
+Codex is an agent harness: an ordinary Codex thread can run commands and call
+every app and tool server you have connected. The interpreter must not be
+able to, because its prompt contains window titles. So Gabbee:
+
+1. starts its own Codex server with the tool-bearing features switched off
+   (apps, plugins, browser and computer use, sub-agents, image tools, web
+   search) and every MCP server from your Codex configuration disabled, then
+   asks that server which tool servers it still has and **refuses to use it
+   unless the answer is none**;
+2. runs each command in an ephemeral, read-only thread and answers every
+   approval or permission request with a refusal;
+3. kills the server and fails the command the moment any tool activity
+   appears in its event stream.
+
+None of this changes your normal Codex: the switches apply only to the server
+process Gabbee starts. One limit remains and is stated plainly: Codex's
+built-in shell tool cannot be removed, so a model that ignored its
+instructions could begin a read-only, network-less command in the instant
+before step 3 stops it.
 
 The Anthropic provider needs `dev-python/anthropic` (the `anthropic` USE flag)
 and a key in `ANTHROPIC_API_KEY` or in Secret Service:
@@ -63,7 +84,9 @@ secret-tool store --label='Gabbee: anthropic' application gabbee provider anthro
 ## Settings
 
 All in Gabbee's environment file (`~/.opencasenv/.env` unless `GABBEE_ENV_FILE`
-says otherwise). Restart the provider after changing them.
+says otherwise). They are read when the provider starts; restart it after
+changing them (`systemctl --user` does not manage it under QindaQt: end the
+`gabbee-service` process and the next shortcut press starts it again).
 
 | Key | Default | Meaning |
 | --- | --- | --- |
@@ -78,28 +101,49 @@ says otherwise). Restart the provider after changing them.
 ## What leaves the machine
 
 Nothing, for offline phrases. When the interpreter is used, the provider
-receives: the command transcript; the titles and application ids of open
-windows; container and tab names; your spoken window names; names of the
-applications the words might mean; known folder *keys* (not paths); volume and
-brightness percentages; the focused application's menu labels; and, for QindaTK
-documents you granted agent access, their titles and action descriptions.
-Document contents, file listings, clipboard, dictation text and credentials
-are never sent. That is why the switch is off by default.
+receives: the command transcript and your previous three commands; the titles
+and application ids of open windows; container and tab names; your spoken
+window names; names of the applications the words might mean (all installed
+ones when a launch request matches nothing); known folder *keys* (not paths);
+volume and brightness percentages; the focused application's menu labels,
+which can include recent-file names it lists; and, for QindaTK documents you
+granted agent access, their titles and action descriptions. Document
+contents, file listings, clipboard, dictation text and credentials are never
+sent. That is why the switch is off by default.
 
 ## Safety
 
+The model reads untrusted text, so its plan is treated as
+attacker-influenced. `assistant/plan.py` bounds what a plan can contain and
+`assistant/guards.py` compares it with what you actually said.
+
 - A model only chooses among typed steps. There is no step that runs a shell
-  command, calls an arbitrary D-Bus method or opens a path that does not exist.
+  command or calls an arbitrary D-Bus method. Every external program is run
+  with an argument vector, never a shell line, and with option parsing ended
+  before any text that came from a model or an application.
 - The model sees short references (`w3`, `c1.t2`), never window identities, so
   a reply can only point at something that was listed.
-- `close`, `empty_trash` and `lock_screen` are refused unless the transcript
-  itself contains the corresponding words; `type_text` may only type words you
-  spoke. Window titles and menu labels are untrusted text to the model, and
-  these checks are what stop a hostile title from steering it.
+- Refused unless the transcript contains the matching words: closing a window
+  (and each closed window must be the current one or one you named), emptying
+  the trash, locking, key chords that close, delete or confirm (Alt+F4,
+  Ctrl+W, Delete, Enter…), and menu items, buttons or application actions
+  whose label says quit, delete, reset, send, pay and the like.
+- `type_text` types one line made only of words you spoke. Names given to
+  windows, tabs and containers must be words you spoke.
+- `open_path` opens folders, and documents inside your home folder that you
+  named; never hidden files, launchers, scripts or executables.
 - Voice can dim a display to 5%, never to black.
 - Applications are launched only by installed desktop entry id, in their own
   systemd scope.
-- A plan stops at the first failed step and says which step failed.
+- A plan stops at the first failed step and says which step failed. Keys,
+  text and menu items go to the captured window, or to the window a step in
+  the same command focused; if a step leaves focus somewhere the plan cannot
+  name, the remaining interaction steps are refused instead of sent blind.
+
+What these checks do not cover: an ordinary shortcut the model picks for a
+harmless request is sent as chosen, and a spoken command is acted on without a
+confirmation step. Keep the assistant off on a machine where that is not
+acceptable.
 
 ## QindaQt integration
 
@@ -111,9 +155,12 @@ owns Voice1 (QindaQt ADR-0301). The assistant additionally uses:
   "this window" commands and title-addressed windows; containers, tabs and
   menus need it.
 - `rename-tab`.
-- One single-use context per window request. The hotkey's own capture is spent,
-  with a `current` target, on the first step aimed at the captured window, so
-  the broker's "foreground changed" check still guards "this window".
+- One single-use context per window request. The broker keeps one context per
+  provider, so the hotkey's own capture can only serve the command's *first*
+  window request: when that request is aimed at the captured window it is
+  sent on the hotkey capture with a `current` target and keeps the broker's
+  "foreground changed" check; otherwise the capture is retired and every
+  request names its subject by id on a fresh context.
 
 Single windows have no user-settable name in QindaQt, so "call this window Bob"
 is kept by Gabbee (`~/.local/state/gabbee/window-names.json`), keyed by the
@@ -135,11 +182,14 @@ is spoken-only: it is not painted on the window.
 
 ## Tests
 
-`tests/test_assistant_*.py` cover the plan validator, the offline grammar and
-compass geometry, the snapshot's reference table, the executor's ordering and
-context use, every backend through injected runners, both interpreters (Codex
-against `tests/fake_codex_app_server.py`, a subprocess speaking the same
-JSON-RPC), the facade, and the controller's dispatch order.
-`tests/test_window_management_client.py` covers `DescribeScene` and the
-blocking calls on a private bus. None of them touch a live session, a
+`tests/test_assistant_*.py` cover the plan validator, the spoken-evidence
+guards, the offline grammar and compass geometry, the snapshot's reference
+table, the executor's ordering and context use, every backend through
+injected runners, both interpreters (Codex against
+`tests/fake_codex_app_server.py`, a subprocess speaking the same JSON-RPC,
+including the tool-server lock-down, a tool attempt, and server lifetime), the
+facade, and the controller's dispatch order.
+`tests/test_window_management_client.py` covers `DescribeScene`, the blocking
+calls, and whole plans through the real client against a broker that, like
+the real one, keeps a single context per provider. None of them touch a live session, a
 microphone or a model.

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import re
+import time
 from typing import Any, Callable
 
 from .plan import StepResult
@@ -18,7 +19,9 @@ from .plan import StepResult
 INTERFACE = "com.canonical.dbusmenu"
 MAX_ITEMS = 400
 MAX_CALLS = 48
-CALL_TIMEOUT = 1.5
+CALL_TIMEOUT = 1.0
+# The whole listing, lazy submenus included, must fit in this.
+WALK_BUDGET_SECONDS = 2.5
 _SERVICE = re.compile(r":?[A-Za-z0-9_.-]{1,255}")
 _PATH = re.compile(r"/(?:[A-Za-z0-9_]+(?:/[A-Za-z0-9_]+)*)?")
 _SEPARATOR = re.compile(r"\s*(?:>|/|→|»|\bthen\b|,)\s*", re.IGNORECASE)
@@ -90,6 +93,7 @@ class AppMenu:
     def _walk(self, menu: Any) -> list[MenuItem]:
         calls = 0
         found: list[MenuItem] = []
+        deadline = time.monotonic() + WALK_BUDGET_SECONDS
 
         def layout(parent: int):
             nonlocal calls
@@ -107,7 +111,7 @@ class AppMenu:
             label = clean_label(properties.get("label", ""))
             here = trail + ((label,) if label else ())
             submenu = str(properties.get("children-display", "")) == "submenu"
-            if submenu and not children and calls < MAX_CALLS:
+            if submenu and not children and calls < MAX_CALLS and time.monotonic() < deadline:
                 # Many toolkits fill a submenu only when it is about to open.
                 try:
                     menu.AboutToShow(item_id, timeout=CALL_TIMEOUT)

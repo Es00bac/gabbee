@@ -50,6 +50,7 @@ def test_spoken_folder_names():
     assert folder_key("my Downloads folder") == "downloads"
     assert folder_key("user's local binary directory") == "local_bin"
     assert folder_key("recycle bin") == "trash" and folder_key("photos") == "pictures"
+    assert folder_key("bin") == ""  # ambiguous with ~/.local/bin: left to the interpreter
     assert folder_key("firefox") == ""
 
 
@@ -63,6 +64,7 @@ def test_open_known_folder_trash_and_paths(tmp_path, monkeypatch):
     assert runner.calls[-1][-1] == str(tmp_path / ".local/share/Trash/files")
     assert actions.open_folder("", "~/.local/bin").ok and runner.calls[-1][-1] == str(tmp_path / ".local/bin")
     assert actions.open_path("notes.txt").ok and runner.calls[-1][-1] == str(tmp_path / "notes.txt")
+    assert actions.resolve_folder("trash").endswith("Trash/files")
     assert set(actions.known_folders()) >= {"home", "downloads", "local_bin", "trash", "root"}
 
 
@@ -73,6 +75,14 @@ def test_missing_and_hostile_paths_are_refused_without_running_anything(tmp_path
     assert not actions.open_folder("", "~/nope").ok
     assert not actions.open_path("--help").ok
     assert not actions.open_folder("", "notes.txt").ok         # a file is not a folder
+    script = tmp_path / "tool.txt"
+    script.write_text("#!/bin/sh\n")
+    script.chmod(0o755)
+    (tmp_path / "launcher.desktop").write_text("[Desktop Entry]\n")
+    (tmp_path / ".ssh").mkdir()
+    (tmp_path / ".ssh" / "config").write_text("x")
+    for refused in ("tool.txt", "launcher.desktop", ".ssh/config", "/etc/hostname"):
+        assert not actions.open_path(refused).ok, refused
     assert runner.calls == []
 
 
@@ -112,6 +122,12 @@ def test_brightness_sets_every_capable_display_and_never_blacks_out():
     writes = [call for call in runner.calls if "SetOutputBrightness" in call]
     assert [call[-4:] for call in writes] == [["epoch-1", "7", "conn:DP-3", "500"],
                                              ["epoch-1", "7", "conn:HDMI-A-1", "500"]]
+    # Every busctl call ends its options before the first data argument.
+    for call in runner.calls:
+        if call[0].endswith("busctl"):
+            marker = call.index("--")
+            assert all(argument.startswith("--") for argument in call[1:marker])
+            assert call[marker + 1] in {"call", "get-property"}
     assert controls.change_brightness(10).detail == "Brightness 85%."
 
 
@@ -208,6 +224,11 @@ def test_agent_documents_actions_and_invoke():
     argv = runner.calls[-1]
     assert argv[1:6] == ["invoke", "d-1", "calc.set_cells", "--args", '{"cells":{"B5":"2"}}']
     assert argv[6:8] == ["--if-revision", "g7:abc"] and argv[9].startswith("gabbee-")
+    agent.invoke("d-1", "calc.set_cells", "{}", seen_revision="g6:old")
+    assert runner.calls[-1][6:8] == ["--if-revision", "g6:old"]   # the revision the model was shown
+    before = len(runner.calls)
+    assert not agent.invoke("--socket=/tmp/x", "calc.set_cells", "{}").ok
+    assert not agent.invoke("d-1", "-h", "{}").ok and len(runner.calls) == before
     assert agent.invoke("d-1", "calc.undo", "{}").detail == "Nothing to undo"
     assert not agent.invoke("d-1", "calc.missing", "{}").ok
     assert QindaTkAgent(runner=runner, which=lambda _name: None).documents() == []
@@ -297,5 +318,7 @@ def test_aliases_persist_replace_and_prune(tmp_path):
     assert aliases.names() == ["Reference"] and WindowAliases(store).names() == ["Reference"]
     assert aliases.forget("reference") and not aliases.forget("reference")
     assert not aliases.assign("", "w-3") and not aliases.assign("x", "")
+    for reserved in ("w1", "c2.t3", "current", "this", "D1"):
+        assert not aliases.assign(reserved, "w-9"), reserved
     store.write_text("{broken")
     assert WindowAliases(store).names() == []
