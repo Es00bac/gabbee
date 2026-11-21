@@ -27,7 +27,14 @@ def codex(tmp_path, mode, **kwargs):
         environment = {"FAKE_CODEX_MODE": mode, "FAKE_CODEX_LOG": str(log), "PATH": "/usr/bin:/bin"}
         return subprocess.Popen([sys.executable, str(FAKE), *argv[2:]], env=environment, **options)
 
-    interpreter = CodexAppServerInterpreter(workdir=tmp_path / "work", binary="codex", popen=popen, **kwargs)
+    listed = kwargs.pop("configured", [])
+
+    def run(argv, **_options):
+        assert argv[:4] == ["codex", "mcp", "list", "--json"] and "--disable" in argv
+        return subprocess.CompletedProcess(argv, 0, json.dumps([{"name": name} for name in listed]), "")
+
+    interpreter = CodexAppServerInterpreter(workdir=tmp_path / "work", binary="codex", popen=popen, run=run,
+                                            **kwargs)
     interpreter.launches = launches  # type: ignore[attr-defined]
     return interpreter, log
 
@@ -108,11 +115,31 @@ def test_codex_disables_tool_servers_by_name_and_verifies_before_use(tmp_path):
     finally:
         interpreter.close()
     assert len(interpreter.launches) == 3
-    assert "mcp_servers.node_repl.enabled=false" not in " ".join(interpreter.launches[0])
+    assert "mcp_servers" not in " ".join(interpreter.launches[0])
     for later in interpreter.launches[1:]:
-        assert ["-c", "mcp_servers.node_repl.enabled=false"] == later[-4:-2]
+        # Every listed server is disabled by name, including the one that
+        # reported no tools: "none yet" may only mean "still starting".
+        assert later[-6:-2] == ["-c", "mcp_servers.node_repl.enabled=false", "-c", "mcp_servers.quiet.enabled=false"]
     methods = [message.get("method") for message in wire(log)]
     assert methods.index("thread/start") > [i for i, m in enumerate(methods) if m == "mcpServerStatus/list"][1]
+
+
+def test_codex_disables_configured_servers_up_front_without_starting_them(tmp_path):
+    interpreter, _log = codex(tmp_path, "mcp", configured=["node_repl", "quiet", "bad name", "-c"])
+    try:
+        interpreter.interpret("I", "x", {}, 15)
+    finally:
+        interpreter.close()
+    assert len(interpreter.launches) == 1  # no discovery start: the user's tool servers never run for us
+    assert interpreter.launches[0][-6:-2] == ["-c", "mcp_servers.node_repl.enabled=false",
+                                              "-c", "mcp_servers.quiet.enabled=false"]
+
+
+def test_codex_does_not_keep_server_names_from_a_start_that_failed_verification(tmp_path):
+    stuck, _log = codex(tmp_path, "mcp-stuck")
+    with pytest.raises(InterpreterError):
+        stuck.interpret("I", "x", {}, 15)
+    assert stuck._disable_servers == set()
 
 
 @pytest.mark.parametrize("mode", ["mcp-stuck", "mcp-unnamed"])
@@ -124,8 +151,9 @@ def test_codex_refuses_to_run_while_any_tool_server_stays_enabled(tmp_path, mode
     assert "thread/start" not in [message.get("method") for message in wire(log)]
 
 
-def test_codex_tool_attempt_kills_the_server_and_fails_the_command(tmp_path):
-    interpreter, _log = codex(tmp_path, "tool")
+@pytest.mark.parametrize("mode", ["tool", "unknown-item"])
+def test_codex_tool_attempt_kills_the_server_and_fails_the_command(tmp_path, mode):
+    interpreter, _log = codex(tmp_path, mode)
     started = __import__("time").monotonic()
     with pytest.raises(InterpreterError, match="tried to use a tool"):
         interpreter.interpret("I", "x", {}, 20)

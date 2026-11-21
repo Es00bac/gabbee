@@ -16,13 +16,14 @@ model call, because its prompt contains untrusted window titles. Three layers
 keep it that way, and all three must stay:
 
 1. The server is started with the tool-bearing features off and every
-   configured MCP server disabled, and it is USED only after it has itself
-   reported, through ``mcpServerStatus/list``, that no server offers a tool.
-   If that cannot be established the interpreter refuses to run.
+   configured MCP server disabled by name, and it is USED only after it has
+   itself reported, through ``mcpServerStatus/list``, that no server offers a
+   tool and that every server it lists is one we disabled. If that cannot be
+   established the interpreter refuses to run.
 2. The thread is read-only with approvals off, and any request the server
    sends us (an approval, a permission, a question) is answered with an error.
-3. If any tool item appears in the event stream anyway, the server is killed
-   at once and the command fails.
+3. If anything other than a plain message or reasoning item appears in the
+   event stream anyway, the server is killed at once and the command fails.
 
 The residual: the built-in shell tool cannot be removed, so a model that
 ignored its instructions could start a read-only, network-less command in the
@@ -59,11 +60,11 @@ DISABLED_FEATURES = (
     "multi_agent", "image_generation", "view_image", "goals", "hooks", "skill_search",
     "tool_suggest", "in_app_browser", "in_app_local_automation", "sleep_tool", "code_mode_host",
 )
-# Thread items that mean the model reached for a tool instead of answering.
-TOOL_ITEMS = frozenset({
-    "commandExecution", "fileChange", "mcpToolCall", "dynamicToolCall", "collabAgentToolCall",
-    "subAgentActivity", "webSearch", "imageView", "imageGeneration", "sleep",
-})
+# The only thread items a pure text answer produces. Anything else (a command,
+# a tool call, a sub-agent, an item type added by a later Codex) means the
+# model reached for a tool, and is treated as one: an allowlist, so an unknown
+# item fails closed.
+ANSWER_ITEMS = frozenset({"userMessage", "agentMessage", "reasoning"})
 _SERVER_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
 
 
@@ -93,6 +94,7 @@ class CodexAppServerInterpreter:
         effort: str = DEFAULT_EFFORT,
         workdir: Path,
         binary: str | None = None,
+        run: Callable[..., Any] = subprocess.run,
         popen: Callable[..., Any] = subprocess.Popen,
         idle_seconds: float = IDLE_SECONDS,
     ) -> None:
@@ -101,15 +103,40 @@ class CodexAppServerInterpreter:
         self._workdir = workdir
         self._binary = binary
         self._popen = popen
+        self._run = run
         self._idle_seconds = idle_seconds
         self._call_lock = threading.Lock()   # one command (or warm-up) at a time
         self._state_lock = threading.Lock()  # the server handle and idle timer
         self._server: _Server | None = None
         self._idle_timer: threading.Timer | None = None
         self._model_refused = False
-        # MCP servers found enabled on an earlier start; disabled by name on
-        # every later one.
+        # MCP servers to disable by name on every start: the ones the CLI
+        # lists from the user's configuration, plus any a server reported.
         self._disable_servers: set[str] = set()
+
+    def _configured_servers(self, executable: str) -> set[str]:
+        """Names of the user's configured MCP servers, without starting any.
+
+        ``codex mcp list`` only reads configuration. With the same features
+        off as the server we start, it leaves out plugin-provided servers,
+        which those switches already remove and which cannot be disabled by
+        name. Best effort: whatever this misses, ``_ensure_started`` still
+        finds through the running server and refuses to proceed past.
+        """
+
+        argv = [executable, "mcp", "list", "--json"]
+        for feature in DISABLED_FEATURES:
+            argv += ["--disable", feature]
+        try:
+            done = self._run(argv, capture_output=True, text=True, timeout=5, check=False,
+                             cwd=str(self._workdir))
+            rows = json.loads(done.stdout) if done.returncode == 0 else []
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return set()
+        if not isinstance(rows, list):
+            return set()
+        return {row["name"] for row in rows
+                if isinstance(row, dict) and isinstance(row.get("name"), str) and _SERVER_NAME.fullmatch(row["name"])}
 
     # -- availability and lifetime ------------------------------------------
 
@@ -157,12 +184,18 @@ class CodexAppServerInterpreter:
     @staticmethod
     def _stop(server: _Server) -> None:
         process = server.process
-        for stream in (process.stdin,):
-            try:
-                if stream is not None:
-                    stream.close()
-            except OSError:
-                pass
+        # Wait for an in-flight write to finish before the descriptor is
+        # closed: a writer left holding a closed (and soon reused) descriptor
+        # number could otherwise write into another process's pipe.
+        locked = server.lock.acquire(timeout=2)
+        try:
+            if process.stdin is not None:
+                process.stdin.close()
+        except OSError:
+            pass
+        finally:
+            if locked:
+                server.lock.release()
         for stop in (process.terminate, process.kill):
             if process.poll() is not None:
                 break
@@ -190,29 +223,33 @@ class CodexAppServerInterpreter:
 
     # -- starting a locked-down server ---------------------------------------
 
-    def _argv(self, executable: str) -> list[str]:
+    def _argv(self, executable: str, servers: set[str]) -> list[str]:
         argv = [executable, "app-server"]
         for feature in DISABLED_FEATURES:
             argv += ["--disable", feature]
-        for name in sorted(self._disable_servers):
+        for name in sorted(servers):
             argv += ["-c", f"mcp_servers.{name}.enabled=false"]
         argv += ["-c", 'web_search="disabled"']
         return argv
 
-    def _spawn(self, deadline: float) -> _Server:
+    def _spawn(self, deadline: float, servers: set[str]) -> _Server:
         executable = self._executable()
         if not executable:
             raise InterpreterError("The Codex CLI is not installed.")
         try:
             self._workdir.mkdir(parents=True, exist_ok=True)
             process = self._popen(
-                self._argv(executable),
+                self._argv(executable, servers),
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                 cwd=str(self._workdir),
             )
         except OSError as exc:
             raise InterpreterError(f"Codex could not be started: {exc}") from exc
         server = _Server(process)
+        with self._state_lock:
+            # Visible to close() from now on, so a shutdown during start-up
+            # cannot leave the child behind. Not usable until ``ready``.
+            self._server = server
         try:
             # Writes are bounded by a deadline, so a child that stops reading
             # cannot hold the command lock forever.
@@ -224,13 +261,14 @@ class CodexAppServerInterpreter:
             self._call(server, "initialize", {"clientInfo": CLIENT_INFO}, deadline)
             self._send(server, {"method": "initialized"}, deadline)
         except InterpreterError:
-            self._stop(server)
+            self.close()
             raise
         return server
 
-    def _tool_servers(self, server: _Server, deadline: float) -> list[str]:
-        """Names of MCP servers that still offer at least one tool."""
+    def _tool_servers(self, server: _Server, deadline: float) -> tuple[list[str], list[str]]:
+        """(every MCP server Codex lists, the ones that offer at least one tool)."""
 
+        listed: list[str] = []
         offering: list[str] = []
         cursor: Any = None
         for _page in range(8):
@@ -240,37 +278,54 @@ class CodexAppServerInterpreter:
             if not isinstance(rows, list):
                 raise InterpreterError("Codex did not report its tool servers; refusing to use it.")
             for row in rows:
-                if isinstance(row, dict) and row.get("tools"):
-                    offering.append(str(row.get("name", "")))
+                if not isinstance(row, dict):
+                    raise InterpreterError("Codex did not report its tool servers; refusing to use it.")
+                name = str(row.get("name", ""))
+                listed.append(name)
+                if row.get("tools"):
+                    offering.append(name)
             cursor = listing.get("nextCursor")
             if not cursor:
-                break
-        return offering
+                return listed, offering
+        raise InterpreterError("Codex lists too many tool servers to verify; refusing to use it.")
 
     def _ensure_started(self, deadline: float) -> _Server:
         server = self._server
         if server is not None and server.ready and server.alive():
             return server
         self.close()
-        # At most two starts: one to learn which tool servers the user has
-        # configured, one with those disabled by name.
+        # Normally one start, with the configured servers already disabled.
+        # A second is made only if the running server lists one the CLI did
+        # not, with that one disabled too.
+        # AGENT-GUARD: a server is used only when Codex lists no tool at all
+        # AND every server it lists was disabled by us. "No tools yet" from a
+        # server that is still starting is therefore never enough.
+        executable = self._executable()
+        if not executable:
+            raise InterpreterError("The Codex CLI is not installed.")
+        try:
+            self._workdir.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            raise InterpreterError(f"Codex could not be started: {exc}") from exc
+        disable = self._disable_servers | self._configured_servers(executable)
         for _attempt in range(2):
-            server = self._spawn(deadline)
+            server = self._spawn(deadline, disable)
             try:
-                offering = self._tool_servers(server, deadline)
+                listed, offering = self._tool_servers(server, deadline)
             except InterpreterError:
-                self._stop(server)
+                self.close()
                 raise
-            if not offering:
+            if not offering and set(listed) <= disable:
                 server.ready = True
-                with self._state_lock:
-                    self._server = server
+                # Kept only once a start with these names verified, so a name
+                # Codex cannot disable never poisons later starts.
+                self._disable_servers = disable
                 return server
-            self._stop(server)
-            named = {name for name in offering if _SERVER_NAME.fullmatch(name)}
-            if not named or named <= self._disable_servers:
+            self.close()
+            named = {name for name in listed if _SERVER_NAME.fullmatch(name)}
+            if len(named) != len(set(listed)) or named <= disable:
                 break
-            self._disable_servers |= named
+            disable = disable | named
         raise InterpreterError(
             "Codex still has tool servers enabled, so it is not safe to use for voice commands.")
 
@@ -415,7 +470,7 @@ class CodexAppServerInterpreter:
             if method == "gabbee/closed":
                 raise InterpreterError("Codex stopped unexpectedly.")
             item = params.get("item") if isinstance(params.get("item"), dict) else {}
-            if method in {"item/started", "item/completed"} and item.get("type") in TOOL_ITEMS:
+            if method in {"item/started", "item/completed"} and item.get("type") not in ANSWER_ITEMS:
                 # Layer 3: kill first, explain afterwards.
                 self._stop(server)
                 raise InterpreterError("Codex tried to use a tool instead of answering; the command was dropped.")

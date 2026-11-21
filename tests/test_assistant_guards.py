@@ -52,6 +52,13 @@ def test_typed_text_must_be_the_speakers_words(text, transcript, ok):
     ("Return", "type ls and press enter", True),
     ("shift+Delete", "select the file", False),
     ("Delete", "delete the file", True),
+    ("KP_Enter", "type ls", False),
+    ("ctrl+m", "type ls", False),                 # carriage return by another name
+    ("ctrl+j", "type ls", False),
+    ("ctrl+shift+Return", "type ls", False),
+    ("alt+shift+F4", "focus the editor", False),
+    ("ctrl+alt+Delete", "delete the file", False),
+    ("ctrl+shift+q", "quit", True),
     ("ctrl+t", "open a new tab", True),           # ordinary shortcuts need no evidence
     ("ctrl+shift+t", "reopen that", True),
 ])
@@ -70,6 +77,16 @@ def test_committing_and_destructive_chords_need_their_words(chord, transcript, o
     (Step("app_action", name="sheet.delete_all", text="{}"), "tidy the sheet", False),
     (Step("app_action", name="doc.deleteParagraph", text="{}"), "remove that paragraph", True),
     (Step("app_action", name="calc.set_cells", text="{}"), "set b5 to 42", True),
+    (Step("ui_click", name="Yes"), "open the dialog", False),
+    (Step("ui_click", name="Allow"), "open the dialog", False),
+    (Step("ui_click", name="OK"), "click ok", True),
+    (Step("ui_click", name="Install"), "install it", True),
+    (Step("menu", text="Account > Destroy Workspace"), "open the account menu", False),
+    (Step("menu", text="Edit > Clear All History"), "clear the screen", False),   # same verb, other object
+    (Step("menu", text="Edit > Clear All History"), "clear all history", True),
+    (Step("menu", text="Edit > Delete Row"), "delete this row", True),
+    (Step("menu", text="File > Exit"), "quit", True),                             # synonym, no object
+    (Step("menu", text="File > Close Tab"), "close this tab", True),
 ])
 def test_dangerous_labels_need_a_matching_spoken_verb(step, transcript, ok):
     assert refused(step, transcript) is not ok
@@ -106,3 +123,15 @@ def test_a_close_must_point_at_what_was_named():
 
 def test_word_splitting_covers_every_script_and_digits():
     assert words("Héllo, wörld_42! привет") == {"héllo", "wörld", "42", "привет"}
+
+
+def test_the_microphone_is_never_opened_unasked():
+    assert refused(Step("mic_mute", enabled=False), "open it")
+    assert refused(Step("mic_mute", enabled=None), "turn it up")
+    assert not refused(Step("mic_mute", enabled=False), "unmute my mic")
+    assert not refused(Step("mic_mute", enabled=True), "quiet please")  # muting is always safe
+
+
+def test_a_file_named_like_a_command_word_is_not_licensed_by_the_verb():
+    assert refused(Step("open_path", text="~/Documents/open"), "open it")
+    assert refused(Step("open_path", text="~/run.txt"), "run the thing")

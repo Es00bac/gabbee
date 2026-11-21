@@ -49,6 +49,8 @@ _FOLDERS: dict[str, tuple[str, str, tuple[str, ...]]] = {
 _RUNNABLE_SUFFIXES = frozenset({
     ".desktop", ".sh", ".bash", ".zsh", ".fish", ".py", ".pl", ".rb", ".js", ".appimage", ".run", ".bin",
     ".exe", ".msi", ".bat", ".cmd", ".jar", ".deb", ".rpm", ".flatpakref", ".lnk", ".url", ".service",
+    ".html", ".htm", ".xhtml", ".svg", ".hta", ".ps1", ".vbs", ".jnlp", ".command", ".docm", ".xlsm",
+    ".pptm", ".dotm", ".scr", ".reg", ".ipynb", ".php", ".lua", ".tcl", ".awk", ".mk", ".kts",
 })
 
 _SPOKEN = {

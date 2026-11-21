@@ -49,8 +49,8 @@ failure or "which one?" question, is shown as a short desktop notification.
 
 Codex uses your existing ChatGPT sign-in through the Codex program itself;
 Gabbee never reads the Codex credential files. Measured on a Ryzen 9 3900X:
-the server warms in 2–6 s while you are still speaking (the first start of a
-session is the slow one), and an interpreted command takes about 3–5 s. The
+the server warms in about 1.5 s while you are still speaking, and an
+interpreted command takes about 3–5 s. The
 server is started when the command key goes down, whether or not the phrase
 ends up needing it, and exits after fifteen quiet minutes.
 
@@ -58,15 +58,16 @@ Codex is an agent harness: an ordinary Codex thread can run commands and call
 every app and tool server you have connected. The interpreter must not be
 able to, because its prompt contains window titles. So Gabbee:
 
-1. starts its own Codex server with the tool-bearing features switched off
-   (apps, plugins, browser and computer use, sub-agents, image tools, web
-   search) and every MCP server from your Codex configuration disabled, then
-   asks that server which tool servers it still has and **refuses to use it
-   unless the answer is none**;
+1. reads the names of your configured MCP servers with `codex mcp list`
+   (which starts none of them), starts its own Codex server with each one
+   disabled and the tool-bearing features switched off (apps, plugins,
+   browser and computer use, sub-agents, image tools, web search), then asks
+   that server which tool servers it has and **refuses to use it unless none
+   offers a tool and every one it lists is one Gabbee disabled**;
 2. runs each command in an ephemeral, read-only thread and answers every
    approval or permission request with a refusal;
-3. kills the server and fails the command the moment any tool activity
-   appears in its event stream.
+3. kills the server and fails the command the moment anything other than a
+   plain message or reasoning item appears in its event stream.
 
 None of this changes your normal Codex: the switches apply only to the server
 process Gabbee starts. One limit remains and is stated plainly: Codex's
@@ -125,9 +126,11 @@ attacker-influenced. `assistant/plan.py` bounds what a plan can contain and
   a reply can only point at something that was listed.
 - Refused unless the transcript contains the matching words: closing a window
   (and each closed window must be the current one or one you named), emptying
-  the trash, locking, key chords that close, delete or confirm (Alt+F4,
-  Ctrl+W, Delete, Enter…), and menu items, buttons or application actions
-  whose label says quit, delete, reset, send, pay and the like.
+  the trash, locking, unmuting the microphone, key chords that close, delete
+  or confirm (Alt+F4, Ctrl+W, Delete, Enter and their variants), and menu
+  items, buttons or application actions whose label says quit, delete,
+  reset, send, pay, allow, install, yes and the like. When such a label also
+  names an object ("Clear All History"), you must have named the object too.
 - `type_text` types one line made only of words you spoke. Names given to
   windows, tabs and containers must be words you spoke.
 - `open_path` opens folders, and documents inside your home folder that you

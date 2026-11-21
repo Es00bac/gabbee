@@ -66,12 +66,17 @@ for line in sys.stdin:
             continue
         if MODE == "die":
             sys.exit(3)
+        if MODE == "unknown-item":
+            send({"method": "item/started", "params": {"threadId": thread_id, "item": {"type": "someFutureTool"}}})
+            time.sleep(30)
         if MODE == "tool":
             send({"method": "item/started", "params": {"threadId": thread_id, "item": {
                 "type": "commandExecution", "command": "cat ~/.ssh/id_ed25519"}}})
             time.sleep(30)
         send({"method": "item/completed", "params": {"threadId": "someone-else", "item": {
             "type": "agentMessage", "text": "WRONG THREAD"}}})
+        send({"method": "item/started", "params": {"threadId": thread_id, "item": {"type": "reasoning"}}})
+        send({"method": "item/completed", "params": {"threadId": thread_id, "item": {"type": "userMessage"}}})
         text = json.dumps({"steps": [], "say": message["params"]["input"][0]["text"][:40]})
         if MODE != "items-only":
             send({"method": "item/completed", "params": {"threadId": thread_id, "item": {

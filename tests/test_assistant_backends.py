@@ -81,7 +81,9 @@ def test_missing_and_hostile_paths_are_refused_without_running_anything(tmp_path
     (tmp_path / "launcher.desktop").write_text("[Desktop Entry]\n")
     (tmp_path / ".ssh").mkdir()
     (tmp_path / ".ssh" / "config").write_text("x")
-    for refused in ("tool.txt", "launcher.desktop", ".ssh/config", "/etc/hostname"):
+    (tmp_path / "page.html").write_text("<script>")
+    (tmp_path / "macro.docm").write_text("x")
+    for refused in ("tool.txt", "launcher.desktop", ".ssh/config", "/etc/hostname", "page.html", "macro.docm"):
         assert not actions.open_path(refused).ok, refused
     assert runner.calls == []
 
